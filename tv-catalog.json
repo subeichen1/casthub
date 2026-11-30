@@ -1,30 +1,30 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-29T04:52:05.817Z",
+  "generatedAt": "2026-11-30T14:45:46.481Z",
   "mirrors": [],
   "apps": {
     "aerial": {
       "repo": "pengchujin/aerial-tv",
-      "tag_name": "v2.21",
-      "published_at": "2026-11-27T02:07:38Z",
+      "tag_name": "v2.22",
+      "published_at": "2026-11-30T01:57:57Z",
       "assets": [
         {
           "name": "aerial-guard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.21/aerial-guard.apk",
-          "size": 3247342,
-          "digest": "sha256:2c329330aa08bc7018ec03d9062fd8b912bdc00b6ae359d53487a5d568d7e884"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.22/aerial-guard.apk",
+          "size": 3247704,
+          "digest": "sha256:a61f8d5777f26ee32b339f53b877bacf524031f7def233a7c28b495d61a40222"
         },
         {
           "name": "aerial-lite.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.21/aerial-lite.apk",
-          "size": 1013452,
-          "digest": "sha256:0685bb57d99a1b900bccb0fc23de28df6a9e4bfb62119de68583e7023b741ccb"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.22/aerial-lite.apk",
+          "size": 1013585,
+          "digest": "sha256:80f4149c481c493ac9cb20ef769815f077e42781e7cc02fa72500586dfc19c61"
         },
         {
           "name": "aerial-standard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.21/aerial-standard.apk",
-          "size": 3247531,
-          "digest": "sha256:81b69c392e43efa24845e13aad2668d3315a110615a4bb2e51d4a69d177b8dd3"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.22/aerial-standard.apk",
+          "size": 3247823,
+          "digest": "sha256:bdaa4dcbc218f6463bc47886f60194cfa57499a449cf80f239680b52d13d0923"
         }
       ]
     },
