@@ -14,8 +14,8 @@ android {
         applicationId = "io.casthub.tv"
         minSdk = 23
         targetSdk = 34
-        versionCode = 10
-        versionName = "0.3.3"
+        versionCode = 11
+        versionName = "0.3.4"
     }
 
     signingConfigs {

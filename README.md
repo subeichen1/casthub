@@ -13,13 +13,13 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Android%20TV%20%7C%20DLNA-0ea5e9" alt="Windows / Android TV / DLNA" />
 </p>
 
-CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控制台和 Android TV 客户端** 三部分组成。它可以把电脑上的本地视频直接投到电视播放，不需要数据线，不需要 U 盘，也不会上传云端。对于不能安装 App 的电视，CastHub 还提供 DLNA/UPnP 降级模式，尽可能覆盖更多家庭设备。
+CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控制台和 Android TV 客户端** 三部分组成。它可以把电脑上的本地视频直接投到电视播放，不需要数据线，不需要 U 盘，也不会上传云端。对于不能安装 App 的电视，CastHub 还提供 DLNA/UPnP 降级模式，尽可能覆盖更多家庭设备。内置电视助手可通过 ADB 一键安装官方 CastHub TV 电视端，也能管理 Aerial、红果短剧 TV、TVBox 等电视应用。
 
-**English** — CastHub is an open-source, self-hosted LAN casting tool that streams local videos from your PC to Android TV and DLNA-enabled TVs. No cables, USB drives, or cloud uploads required.
+**English** — CastHub is an open-source, self-hosted LAN casting tool that streams local videos from your PC to Android TV and DLNA-enabled TVs. No cables, USB drives, or cloud uploads required. It also includes the official CastHub TV receiver and an ADB-powered TV app assistant.
 
 ![CastHub 浏览器控制台](docs/console-playing.png)
 
-> 当前版本：**v0.3.3**。主线投屏链路已通过自动化端到端测试；DLNA 是兼容性降级路径，具体限制见 [DLNA 兼容模式](#dlna-兼容模式降级)。
+> 当前版本：**v0.3.4**。主线投屏链路已通过自动化端到端测试；DLNA 是兼容性降级路径，具体限制见 [DLNA 兼容模式](#dlna-兼容模式降级)。
 
 ## 核心特性
 
@@ -31,7 +31,7 @@ CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控
 | **Windows 桌面端** | 免安装 portable 版，双击即用，可放 U 盘携带；支持同目录 `config.json`。 |
 | **Android TV 客户端** | Kotlin + Media3/ExoPlayer 原生播放，支持遥控器操作与 8 位安全配对码。 |
 | **局域网直连** | PC 与电视直接传输媒体流，不经过云端；支持 HTTP Range，进度拖动可靠。 |
-| **电视应用助手** | 通过 ADB 自动匹配电视 ABI/SDK，索引 GitHub Releases 并安装 Aerial / TVBox / 红果短剧 TV；支持镜像加速与 SHA-256 校验。 |
+| **电视应用助手** | 通过 ADB 自动匹配电视 ABI/SDK，索引 GitHub Releases 并安装 CastHub TV（官方电视端）、Aerial / TVBox / 红果短剧 TV；支持镜像加速与 SHA-256 校验。 |
 | **零构建控制台** | 原生 HTML/CSS/JavaScript，无需前端构建工具，打开浏览器即可使用。 |
 
 ## 系统要求
@@ -115,7 +115,7 @@ curl -fsSL https://github.com/subeichen1/casthub/releases/latest/download/instal
 
 - **设备**：输入电视显示的 `ws://<电视 IP>:9417` 和 8 位配对码，添加并查看设备在线状态；
 - **播放历史**：列出文件名、更新时间与进度百分比，可继续播放、从头播放、删除单条或清空全部；
-- **电视助手**：给 Android TV 一键安装 Aerial 极简桌面（可一键还原），也能安装红果短剧 TV、TVBox 等普通电视应用（见下文）；
+- **电视助手**：一键安装 CastHub 官方电视接收端，也能安装 Aerial 极简桌面（可一键还原）与红果短剧 TV、TVBox 等普通电视应用（见下文）；
 - **媒体库**：浏览 `MEDIA_DIR` 下的视频文件，显示文件名、类型与大小；有播放历史的文件默认从上次位置继续，并提供「从头」入口；
 - **播放控制**：显示当前播放状态、进度条、暂停/继续和停止按钮。
 
@@ -183,7 +183,7 @@ casthub/
 │   ├── src/dlna.ts          # DLNA 发现、SOAP 控制与状态轮询（降级模式）
 │   ├── src/history.ts       # 播放历史接口 + SQLite/JSON 存储
 │   ├── src/console-ws.ts    # 控制台 ↔ 中枢 WS
-│   ├── src/tv-apps.ts       # 第三方 TV 应用目录、变体匹配与设备属性解析
+│   ├── src/tv-apps.ts       # TV 应用目录（官方 CastHub TV + 第三方应用）、变体匹配与设备属性解析
 │   ├── src/tv-desktop.ts    # APK 下载、ADB 探测与安装
 │   ├── src/tv-release-resolver.ts # GitHub Releases / 静态目录 / ETag 缓存解析
 │   ├── src/tv-apps-meta.json # TV 应用元数据（后端与目录构建脚本共用）
@@ -388,13 +388,17 @@ npm start
 
 ![DLNA 设备列表](docs/dlna-ui-01-devices.png)
 
-## 第三方 TV 应用推荐与 ADB 安装
+## TV 应用与 ADB 安装
 
 CastHub PC 中枢支持通过 ADB 自动探测电视的 Android 版本（`ro.build.version.sdk`）与芯片架构（`ro.product.cpu.abilist` / `abi`），自动匹配最合适的安装包并完成校验与推送安装。
 
+### CastHub TV（官方电视接收端）
+
+CastHub TV 是本项目自己的 Android TV 客户端，随 CastHub Releases 一起发布（资产名 `CastHub-TV.apk`，`checksums.txt` 提供 SHA-256），**不是第三方应用**。在电视助手里选中「CastHub TV」后点「安装 CastHub TV」，即可由本机从 GitHub 下载并校验后通过 ADB 安装。装完在电视应用列表里打开，按电视上显示的 `ws://<电视 IP>:9417` 地址与 8 位配对码连接电脑；它只是接收端，不接管桌面。电视端最低 Android 6.0（API 23），建议与 PC 端保持同一版本。
+
 ### 内置索引的第三方项目
 
-CastHub 仅索引以下项目的上游官方 GitHub Releases，**不在本仓库或 CastHub Releases 中托管、修改或二次打包任何第三方 APK**：
+除官方 CastHub TV 外，CastHub 仅索引以下项目的上游官方 GitHub Releases，**不在本仓库或 CastHub Releases 中托管、修改或二次打包任何第三方 APK**：
 
 | 应用名称 | 上游仓库 | 说明与定位 |
 | :--- | :--- | :--- |
@@ -411,12 +415,13 @@ CastHub 仅索引以下项目的上游官方 GitHub Releases，**不在本仓库
 
 ### 操作
 
-在控制台左侧「电视助手」面板里先选应用，再选目标电视（IP 从设备列表自动解析，不需要手输），点「一键安装桌面」/「安装 红果短剧 TV」/「安装 TVBox」。安装过程会依次显示下载进度与每一步 adb 命令的执行结果；失败时会给出中文原因（未授权、电视禁止安装、存储不足、签名冲突、连不上 5555 等）。
+在控制台左侧「电视助手」面板里先选应用，再选目标电视（IP 从设备列表自动解析，不需要手输），点「一键安装桌面」/「安装 CastHub TV」/「安装 红果短剧 TV」/「安装 TVBox」。安装过程会依次显示下载进度与每一步 adb 命令的执行结果；失败时会给出中文原因（未授权、电视禁止安装、存储不足、签名冲突、连不上 5555 等）。
 
 - **Aerial**：装完后按电视 Home 键，选择 Aerial 作为默认桌面即可。Aerial 的安装会额外执行官方推荐的可选步骤（定位/WRITE_SECURE_SETTINGS 授权、7 条 appops、通知监听、启动、预编译），验收三条：默认 HOME、无障碍守护服务、前台窗口。
+- **CastHub TV**：官方电视接收端，只执行必需步骤（下载 → `adb connect` → `get-state` → `install -r`）加启动与预编译两条可选步骤，不申请桌面/无障碍相关权限。安装包由本项目 Releases 提供并强制校验 SHA-256；装完在电视的应用列表里打开即可。
 - **红果短剧 TV / TVBox**：只执行必需步骤（下载 → `adb connect` → `get-state` → `install -r`）加两条可选（启动主界面、预编译），不申请桌面/无障碍相关权限，验收只看包是否装上、前台是否切到该应用。装完在电视的应用列表里打开即可，不需要也不要选它当默认桌面。TVBox 的六个变体共用一个包名，安装前会多跑一条可选的「卸载同包名旧版本」，避免签名冲突导致安装失败。
 
-「还原原桌面」只对 Aerial 显示，执行通用还原步骤（关闭守护广播、撤销权限、清理 appops、移出无障碍服务、释放 HOME role、卸载）。海信、TCL、小米等品牌还有厂商定制项，面板里的「复制官方还原命令」会给出 Aerial 官方 `restore.sh` 命令，在 macOS/Linux 终端执行。红果、TVBox 这类普通应用的按钮是「卸载 <应用名>」，只做 `am force-stop` + `adb uninstall`，不碰桌面角色与无障碍设置。
+「还原原桌面」只对 Aerial 显示，执行通用还原步骤（关闭守护广播、撤销权限、清理 appops、移出无障碍服务、释放 HOME role、卸载）。海信、TCL、小米等品牌还有厂商定制项，面板里的「复制官方还原命令」会给出 Aerial 官方 `restore.sh` 命令，在 macOS/Linux 终端执行。CastHub TV、红果、TVBox 这类普通应用的按钮是「卸载 <应用名>」，只做 `am force-stop` + `adb uninstall`，不碰桌面角色与无障碍设置。
 
 ### 红果短剧 TV 的三个变体
 
@@ -469,14 +474,14 @@ TVBoxOSC 的发布页对每个上游分支提供多个 APK，CastHub 取其中�
 
 为避免匿名访问 GitHub API 触发 60 次/小时的出口 IP 限流，并解决多平台混发仓库的 Tag 识别问题，CastHub 后端按以下优先级解析安装包信息：
 
-1. **离线 JSON 注入（调试 / 离线环境）**：优先读取环境变量 `AERIAL_RELEASE_JSON`、`HONGGUO_RELEASE_JSON`、`TVBOX_RELEASE_JSON`。
+1. **离线 JSON 注入（调试 / 离线环境）**：优先读取环境变量 `AERIAL_RELEASE_JSON`、`HONGGUO_RELEASE_JSON`、`TVBOX_RELEASE_JSON`、`CASTHUB_RELEASE_JSON`。
 2. **静态目录 `tv-catalog.json`（默认主路径，0 次 GitHub API 额度消耗）**：仓库通过 GitHub Actions（`.github/workflows/tv-catalog.yml`）每 4 小时自动抓取上游最新正式版并生成元数据清单，发布至独立分支 `catalog-data`。PC 后端本地磁盘缓存 30 分钟，过期后携带 `If-None-Match`（ETag）发起条件请求，上游无更新时返回 `304` 复用缓存；远端不可达时自动降级使用本地旧缓存。
 3. **直连 GitHub API 兜底**：静态目录不可用或目标应用缺失时自动回退至 `api.github.com`，同样启用 10 分钟磁盘缓存与 ETag `304`（不扣除限流配额）；遇到 `403/429` 限流时优先降级返回旧缓存，无缓存时提示重置时间。
 4. **应用级兜底**：Aerial 默认变体保留官方固定直链兜底。
 
 ### 版本与校验
 
-面板显示版本号、体积与 SHA-256；上游 Release 提供 `digest` 或 `SHA256SUMS.txt` / `checksums.txt` 时，下载后会强制校验 SHA-256，校验失败即中止且不会安装。Aerial 的资产名固定为 `aerial-standard.apk`；红果按变体匹配 `hongguo-tv-<版本>.apk`、`hongguo-tv-mpv-<版本>.apk`、`hongguo-tv-android5-<版本>.apk`；TVBox 按变体匹配 `TVBox_q215613905_<构建时间>-java.apk`、`-java32`、`-java64`、`-python`、`-python32`、`-python64`。Aerial 在静态目录与 GitHub API 均不可达时会回退官方固定直链（此时无校验和，面板会标注「官网镜像」）；红果与 TVBox 查询失败时面板直接报错、不下载。
+面板显示版本号、体积与 SHA-256；上游 Release 提供 `digest` 或 `SHA256SUMS.txt` / `checksums.txt` 时，下载后会强制校验 SHA-256，校验失败即中止且不会安装。CastHub TV 的资产名固定为 `CastHub-TV.apk`；Aerial 的资产名固定为 `aerial-standard.apk`；红果按变体匹配 `hongguo-tv-<版本>.apk`、`hongguo-tv-mpv-<版本>.apk`、`hongguo-tv-android5-<版本>.apk`；TVBox 按变体匹配 `TVBox_q215613905_<构建时间>-java.apk`、`-java32`、`-java64`、`-python`、`-python32`、`-python64`。Aerial 在静态目录与 GitHub API 均不可达时会回退官方固定直链（此时无校验和，面板会标注「官网镜像」）；CastHub TV、红果与 TVBox 查询失败时面板直接报错、不下载。
 
 需要装特定版本时，在「装指定版本 / 手动安装」里填 https 的 APK 直链；手动地址不会自动带校验和，面板会再确认一次。
 
@@ -488,13 +493,13 @@ TVBoxOSC 的发布页对每个上游分支提供多个 APK，CastHub 取其中�
 
 CastHub **不会自动升级**已装的应用：确认要升级时再点一次安装按钮即可（内部是 `adb install -r`，保留数据）。静态目录默认缓存 30 分钟、直连 GitHub API 缓存 10 分钟；点面板上的「刷新」会绕过缓存重新查询发布信息，同时重新读取已装版本。
 
-调试或多网环境可以用环境变量注入发布信息，跳过 GitHub 查询：`AERIAL_RELEASE_JSON`（Aerial）、`HONGGUO_RELEASE_JSON`（红果）与 `TVBOX_RELEASE_JSON`（TVBox）指向一个本地 JSON 文件（允许带 UTF-8 BOM），内容形如 `{"tag":"0.2.182","apkName":"hongguo-tv-0.2.182.apk","apkUrl":"https://…/hongguo-tv-0.2.182.apk","sizeBytes":30608185,"sha256":"…","publishedAt":"…","variant":"standard"}`；红果与 TVBox 可带 `variant` 字段限定只对该变体生效（缺省 `apkUrl` 或变体不匹配时报错，不会套用别的变体的安装包）。
+调试或多网环境可以用环境变量注入发布信息，跳过 GitHub 查询：`AERIAL_RELEASE_JSON`（Aerial）、`HONGGUO_RELEASE_JSON`（红果）、`TVBOX_RELEASE_JSON`（TVBox）与 `CASTHUB_RELEASE_JSON`（CastHub TV）指向一个本地 JSON 文件（允许带 UTF-8 BOM），内容形如 `{"tag":"0.2.182","apkName":"hongguo-tv-0.2.182.apk","apkUrl":"https://…/hongguo-tv-0.2.182.apk","sizeBytes":30608185,"sha256":"…","publishedAt":"…","variant":"standard"}`；红果与 TVBox 可带 `variant` 字段限定只对该变体生效（缺省 `apkUrl` 或变体不匹配时报错，不会套用别的变体的安装包）。
 
 ### 风险提示
 
 Aerial 会接管电视的默认桌面与 Home 键，属于对电视系统的修改。请在确认可以还原后再安装；还原依赖 adb 仍然可用，如果安装后又关闭了电视的 ADB 调试，就只能用官方脚本或电视恢复出厂设置。CastHub 不对第三方桌面的稳定性负责。
 
-红果短剧 TV 与 TVBox 不修改桌面，但都是第三方内容应用：内容版权、账号、会员与隐私政策均由该应用与其服务方决定，CastHub 只负责把它装上，不参与内容分发也不对其内容负责。TVBoxOSC 本身不附带任何源地址，装完需要在应用里自行配置，源地址的可用性与合法性由使用者判断。安装包来自第三方 GitHub 发布页，面板会校验发布页给出的 SHA-256；手动填写的直链没有校验和，请自行确认来源。
+CastHub TV 是本项目官方电视接收端，不修改桌面，也不提供任何影视内容。红果短剧 TV 与 TVBox 不修改桌面，但都是第三方内容应用：内容版权、账号、会员与隐私政策均由该应用与其服务方决定，CastHub 只负责把它装上，不参与内容分发也不对其内容负责。TVBoxOSC 本身不附带任何源地址，装完需要在应用里自行配置，源地址的可用性与合法性由使用者判断。安装包来自第三方 GitHub 发布页，面板会校验发布页给出的 SHA-256；手动填写的直链没有校验和，请自行确认来源。
 
 下载链路的安全边界（SHA-256 强校验、镜像域名限制、GitHub Token 凭据隔离与安全 Range 续传）详见下方 [下载安全与容错边界](#下载安全与容错边界)，并与 [SECURITY.md](SECURITY.md) 的资产与信任边界统一。
 
@@ -547,7 +552,7 @@ Aerial 会接管电视的默认桌面与 Home 键，属于对电视系统的修�
 
 ## 第三方应用来源声明与免责说明
 
-1. **项目独立性与来源归属**：CastHub 本身是局域网投屏与 Android TV 设备管理工具。内置的第三方 TV 应用推荐功能仅作为上游公开 GitHub Releases 的索引与 ADB 安装辅助，**不托管、不修改、不二次分发任何第三方二进制安装包**。所列第三方应用的名称、图标、源代码及相关知识产权均归各自原作者或版权方所有，CastHub 与其不存在任何官方合作、授权或隶属关系。
+1. **项目独立性与来源归属**：CastHub 本身是局域网投屏与 Android TV 设备管理工具。本声明适用于内置索引的第三方应用，不适用于 CastHub 官方客户端 CastHub TV。内置的第三方 TV 应用推荐功能仅作为上游公开 GitHub Releases 的索引与 ADB 安装辅助，**不托管、不修改、不二次分发任何第三方二进制安装包**。所列第三方应用的名称、图标、源代码及相关知识产权均归各自原作者或版权方所有，CastHub 与其不存在任何官方合作、授权或隶属关系。
 2. **仅限纯工具与空壳播放器**：CastHub 不内置、不收集、不提供也不推荐任何影视点播接口、IPTV 直播源或受版权保护的音视频内容。开源播放器（如 TVBoxOSC）安装后均为不含片源的空壳软件。
 3. **合规使用与风险自担**：第三方客户端的持续可用性、数据隐私行为及服务条款合规性由其各自上游项目独立承担。用户在使用 CastHub 安装及运行任何第三方应用前，应自行评估软件来源并严格遵守所在国家/地区的法律法规及相关平台服务协议，因安装或使用第三方软件产生的一切风险与责任均由用户自行承担。
 4. **权利人通知与下架**：若任何第三方项目作者或权利人认为本项目的索引条目涉及不当引用或侵犯合法权益，请通过 GitHub Issues 或仓库安全联系方式告知，我们将在核实后第一时间移除对应索引。
@@ -565,7 +570,7 @@ node scripts/e2e-dlna.mjs   # fake-dlna + 中枢，DLNA 降级流程
 node --import tsx scripts/e2e-subtitles.mjs # 多格式字幕解析 + /api/subtitle + /media
 node --import tsx scripts/e2e-embedded-subtitles.mjs # 内嵌字幕三模式 + 缓存路由 + DLNA DIDL
 npm run e2e-queue   # DLNA 播放队列 + 自动连播 + 停止/清空
-npm run e2e-tv-desktop # 电视助手：fake adb 覆盖 Aerial 安装/未授权/厂商拒绝/还原 + 红果三变体安装与共存 + TVBox 六变体（共享包名）+ 按系统属性自动匹配变体
+npm run e2e-tv-desktop # 电视助手：fake adb 覆盖 Aerial 安装/未授权/厂商拒绝/还原 + CastHub TV 官方电视端安装/卸载 + 红果三变体安装与共存 + TVBox 六变体（共享包名）+ 按系统属性自动匹配变体
 npm run e2e-tv-release # TV release 解析：Tag 过滤 / 自动匹配 / 大小上限
 npm run e2e-tv-catalog # 静态目录构建：digest / checksums / 旧数据保留
 npm run e2e-tv-network # 网络设置 / 代理 / 镜像回退 / SHA-256 / Range 续传 / 并发合并

@@ -3,6 +3,10 @@
   "mirrors": [],
   "apps": [
     {
+      "id": "casthub",
+      "repo": "subeichen1/casthub"
+    },
+    {
       "id": "aerial",
       "repo": "pengchujin/aerial-tv"
     },

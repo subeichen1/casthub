@@ -16,6 +16,7 @@ const CONSOLE_TOKEN = "e2e-console-token-2024";
 const TV_TOKEN = "246810";
 const FAKE_ADB = path.join(SERVER_DIR, "scripts", "fake-adb.mjs");
 const AERIAL_PACKAGE = "app.orchard.tv";
+const CASTHUB_PACKAGE = "io.casthub.tv";
 const HONGGUO_PACKAGE = "rocks.aston.hongguotv";
 const HONGGUO_MPV_PACKAGE = "rocks.aston.hongguotv.mpv";
 const HONGGUO_ANDROID5_PACKAGE = "rocks.aston.hongguotv.android5test";
@@ -225,6 +226,18 @@ function writeTvboxRelease(file, apkPath, sha, options = {}) {
   fs.writeFileSync(file, JSON.stringify(payload, null, 2));
 }
 
+function writeCasthubRelease(file, apkPath, sha, options = {}) {
+  const payload = {
+    apkUrl: pathToFileURL(apkPath).href,
+    apkName: "CastHub-TV.apk",
+    tag: options.tag ?? "v0.3.3",
+    sizeBytes: fs.statSync(apkPath).size,
+    sha256: sha,
+    publishedAt: "2026-11-26T16:00:51Z"
+  };
+  fs.writeFileSync(file, JSON.stringify(payload, null, 2));
+}
+
 function readAdbCalls(logFile) {
   if (!fs.existsSync(logFile)) return [];
   return fs
@@ -268,6 +281,9 @@ async function main() {
   // TVBox：六个变体共用一个包名，假 APK 文件名前缀 tvbox 会被 fake-adb 推断成 com.github.tvbox.osc.jun。
   const tvboxApk = path.join(tempDir, "tvbox-java.apk");
   const tvboxReleaseJson = path.join(tempDir, "tvbox-release.json");
+  // CastHub TV：官方电视接收端，假 APK 文件名前缀 casthub 会被 fake-adb 推断成 io.casthub.tv。
+  const casthubApk = path.join(tempDir, "casthub-tv.apk");
+  const casthubReleaseJson = path.join(tempDir, "casthub-release.json");
   const modeFile = path.join(tempDir, "adb-mode.txt");
   const adbLog = path.join(tempDir, "adb-calls.log");
   const adbState = path.join(tempDir, "adb-state.json");
@@ -285,6 +301,10 @@ async function main() {
   fs.writeFileSync(tvboxApk, tvboxBytes);
   const tvboxSha = sha256(tvboxBytes);
   writeTvboxRelease(tvboxReleaseJson, tvboxApk, tvboxSha);
+  const casthubBytes = Buffer.concat([Buffer.from("PK-fake-casthub-apk-"), Buffer.alloc(36 * 1024, 0x5d)]);
+  fs.writeFileSync(casthubApk, casthubBytes);
+  const casthubSha = sha256(casthubBytes);
+  writeCasthubRelease(casthubReleaseJson, casthubApk, casthubSha);
   fs.writeFileSync(modeFile, "ok");
   fs.writeFileSync(
     adbState,
@@ -293,14 +313,14 @@ async function main() {
   console.log("测试临时目录:", tempDir);
   console.log("测试 DATA_DIR:", dataDir);
 
-  console.log("\n[1/11] 启动 fake-tv ...");
+  console.log("\n[1/12] 启动 fake-tv ...");
   const fakeTv = startProcess("fake-tv", ["scripts/fake-tv.mjs"], {
     cwd: SERVER_DIR,
     env: { ...process.env, FAKE_TV_PORT: String(TV_PORT), FAKE_TV_TOKEN: TV_TOKEN, FAKE_TV_NAME: "Fake TV" }
   });
   await fakeTv.waitFor(/LISTENING/, 10000, "fake-tv 监听");
 
-  console.log("[2/11] 启动中枢（fake adb + 本地 APK）...");
+  console.log("[2/12] 启动中枢（fake adb + 本地 APK）...");
   const serverEnv = {
     ...process.env,
     PORT: String(HTTP_PORT),
@@ -313,6 +333,7 @@ async function main() {
     AERIAL_RELEASE_JSON: releaseJson,
     HONGGUO_RELEASE_JSON: hongguoReleaseJson,
     TVBOX_RELEASE_JSON: tvboxReleaseJson,
+    CASTHUB_RELEASE_JSON: casthubReleaseJson,
     FAKE_ADB_MODE_FILE: modeFile,
     FAKE_ADB_LOG: adbLog,
     FAKE_ADB_STATE: adbState
@@ -321,7 +342,7 @@ async function main() {
   await server.waitFor(/CastHub 已启动/, 20000, "中枢启动");
   await waitForHttp(`http://127.0.0.1:${HTTP_PORT}/api/files?path=`);
 
-  console.log("[3/11] 连接控制台并读取电视助手信息 ...");
+  console.log("[3/12] 连接控制台并读取电视助手信息 ...");
   const consoleClient = await ConsoleClient.connect(`ws://127.0.0.1:${HTTP_PORT}/console?token=${CONSOLE_TOKEN}`);
   await consoleClient.waitFor((m) => m.type === "devices", 5000, "初始 devices");
   consoleClient.send({ type: "addDevice", address: `ws://127.0.0.1:${TV_PORT}`, token: TV_TOKEN });
@@ -344,7 +365,7 @@ async function main() {
   assert(info.busy === false, "电视助手初始不忙");
   assert(info.packageName === AERIAL_PACKAGE, "面板显示目标包名 " + info.packageName);
 
-  console.log("[4/11] 已装版本与更新提示（A）+ 刷新绕过缓存（B）...");
+  console.log("[4/12] 已装版本与更新提示（A）+ 刷新绕过缓存（B）...");
   consoleClient.send({ type: "getDesktopInfo", deviceId: device.id });
   const installedInfo = await consoleClient.waitFor(
     (m) => m.type === "desktopInfo" && m.installed && m.installed.deviceId === device.id,
@@ -412,7 +433,7 @@ async function main() {
     "desktopInfo(恢复)"
   );
 
-  console.log("[5/11] 一键安装（成功路径）...");
+  console.log("[5/12] 一键安装（成功路径）...");
   const progressSeen = [];
   const collectProgress = setInterval(() => {
     for (const msg of consoleClient.messages) {
@@ -456,7 +477,7 @@ async function main() {
     "fake adb 处理了 version 探测"
   );
 
-  console.log("[6/11] 未授权路径（unauthorized）...");
+  console.log("[6/12] 未授权路径（unauthorized）...");
   fs.writeFileSync(modeFile, "unauthorized");
   consoleClient.send({ type: "installDesktop", deviceId: device.id });
   const unauthorizedResult = await consoleClient.waitFor(
@@ -468,7 +489,7 @@ async function main() {
   assert(stepByKey(unauthorizedResult, "state").ok === false, "get-state 步骤被判定失败");
   assert(!stepByKey(unauthorizedResult, "install"), "未授权时不继续执行 install");
 
-  console.log("[7/11] 厂商拒绝（INSTALL_FAILED_USER_RESTRICTED）与自定义地址拒绝 ...");
+  console.log("[7/12] 厂商拒绝（INSTALL_FAILED_USER_RESTRICTED）与自定义地址拒绝 ...");
   fs.writeFileSync(modeFile, "user-restricted");
   consoleClient.send({ type: "installDesktop", deviceId: device.id });
   const restrictedResult = await consoleClient.waitFor(
@@ -490,7 +511,7 @@ async function main() {
   assert(customUrlResult.message.includes("https://"), "自定义地址仅允许 https: " + customUrlResult.message);
   assert(readAdbCalls(adbLog).length === callsBefore, "自定义地址被拒时没有执行 adb");
 
-  console.log("[8/11] 还原（最小步骤）与忙时拒绝 ...");
+  console.log("[8/12] 还原（最小步骤）与忙时拒绝 ...");
   fs.writeFileSync(modeFile, "slow");
   const slowMark = consoleClient.mark();
   consoleClient.send({ type: "installDesktop", deviceId: device.id });
@@ -530,7 +551,7 @@ async function main() {
   assert(stateAfter.accessibility === "com.example/.Svc", "无障碍列表已剔除 Aerial 守护项: " + stateAfter.accessibility);
 
 
-  console.log("[9/11] 红果短剧：应用目录、变体、安装/更新提示/共存/卸载 ...");
+  console.log("[9/12] 红果短剧：应用目录、变体、安装/更新提示/共存/卸载 ...");
   const appsMark = consoleClient.mark();
   consoleClient.send({ type: "getDesktopInfo", appId: "hongguo", force: true });
   const hongguoInfo = await consoleClient.waitForAfter(
@@ -539,7 +560,7 @@ async function main() {
     20000,
     "desktopInfo(hongguo)"
   );
-  assert((hongguoInfo.apps ?? []).length === 3, "应用目录列出 Aerial、红果与 TVBox: " + hongguoInfo.apps.map((a) => a.id).join(","));
+  assert((hongguoInfo.apps ?? []).length === 4, "应用目录列出 CastHub TV、Aerial、红果与 TVBox: " + hongguoInfo.apps.map((a) => a.id).join(","));
   assert(hongguoInfo.appName.includes("红果"), "面板应用名: " + hongguoInfo.appName);
   assert(hongguoInfo.installKind === "app", "红果按普通应用安装（不接管桌面）");
   assert(hongguoInfo.packageName === HONGGUO_PACKAGE, "默认变体包名 " + hongguoInfo.packageName);
@@ -669,7 +690,7 @@ async function main() {
   assert(!finalState.packages[HONGGUO_PACKAGE], "fake 设备上红果标准版已卸载");
   assert(!!finalState.packages[HONGGUO_MPV_PACKAGE], "卸载标准版不影响 MPV 版: " + Object.keys(finalState.packages).join(","));
 
-  console.log("[10/11] TVBox：共享包名应用目录、六变体、先卸旧包再安装、卸载 ...");
+  console.log("[10/12] TVBox：共享包名应用目录、六变体、先卸旧包再安装、卸载 ...");
   const tvboxMark = consoleClient.mark();
   consoleClient.send({ type: "getDesktopInfo", appId: "tvbox", force: true });
   const tvboxInfo = await consoleClient.waitForAfter(
@@ -757,7 +778,60 @@ async function main() {
   const tvboxFinalState = JSON.parse(fs.readFileSync(adbState, "utf8"));
   assert(!tvboxFinalState.packages[TVBOX_PACKAGE], "fake 设备上 TVBox 已卸载");
 
-  console.log("[11/11] 自动匹配：先读电视系统属性，再决定装哪个资产 ...");
+  console.log("[11/12] CastHub TV：官方电视端目录、下载校验与安装/卸载 ...");
+  const casthubMark = consoleClient.mark();
+  consoleClient.send({ type: "getDesktopInfo", appId: "casthub", force: true });
+  const casthubInfo = await consoleClient.waitForAfter(
+    casthubMark,
+    (m) => m.type === "desktopInfo" && m.activeAppId === "casthub",
+    20000,
+    "desktopInfo(casthub)"
+  );
+  assert(casthubInfo.appName === "CastHub TV", "面板应用名: " + casthubInfo.appName);
+  assert(casthubInfo.installKind === "app", "CastHub TV 按普通应用安装（不接管桌面）");
+  assert(casthubInfo.packageName === CASTHUB_PACKAGE, "CastHub TV 包名 " + casthubInfo.packageName);
+  assert(casthubInfo.release && casthubInfo.release.tag === "v0.3.3", "CastHub 发布信息来自 CASTHUB_RELEASE_JSON: " + casthubInfo.release.tag);
+  assert(casthubInfo.release.apkName === "CastHub-TV.apk", "CastHub 发布资产名为官方 CastHub-TV.apk: " + casthubInfo.release.apkName);
+  assert(casthubInfo.release.sha256 === casthubSha, "CastHub 发布信息带 sha256 校验值");
+  const casthubSummary = (casthubInfo.apps ?? []).find((a) => a.id === "casthub");
+  assert(!!casthubSummary && casthubSummary.installKind === "app", "应用目录包含官方 CastHub TV 条目");
+  assert(casthubSummary.vendor === "CastHub 官方", "官方来源标记: " + casthubSummary.vendor);
+  assert((casthubSummary.variants ?? []).length === 1, "CastHub TV 提供单个官方变体");
+
+  fs.writeFileSync(adbState, JSON.stringify({ packages: {}, accessibility: "com.example/.Svc" }));
+  const casthubInstallMark = consoleClient.mark();
+  consoleClient.send({ type: "installDesktop", deviceId: device.id, appId: "casthub" });
+  const casthubInstall = await consoleClient.waitForAfter(
+    casthubInstallMark,
+    (m) => m.type === "desktopResult" && m.action === "install" && m.appId === "casthub",
+    60000,
+    "desktopResult(casthub install)"
+  );
+  assert(casthubInstall.ok === true, "CastHub TV 安装成功: " + casthubInstall.message);
+  assert(casthubInstall.packageName === CASTHUB_PACKAGE, "安装结果带 CastHub TV 包名");
+  assert(casthubInstall.steps.filter((step) => step.required).length === 4, "CastHub TV 必需步骤 4 条（下载 + connect + state + install）");
+  assert(!stepByKey(casthubInstall, "remove-role"), "CastHub TV 安装不涉及默认桌面角色");
+  const casthubDownload = stepByKey(casthubInstall, "download");
+  assert(casthubDownload.command === pathToFileURL(casthubApk).href, "下载使用发布信息里的 CastHub-TV.apk 地址: " + casthubDownload.command);
+  const casthubLaunch = stepByKey(casthubInstall, "launch");
+  assert(casthubLaunch.command.includes("io.casthub.tv/.MainActivity"), "安装后启动 CastHub TV 主界面: " + casthubLaunch.command);
+  const casthubState = JSON.parse(fs.readFileSync(adbState, "utf8"));
+  assert(!!casthubState.packages[CASTHUB_PACKAGE], "fake 设备上已记录 CastHub TV 包");
+
+  const casthubUninstallMark = consoleClient.mark();
+  consoleClient.send({ type: "uninstallDesktop", deviceId: device.id, appId: "casthub" });
+  const casthubUninstall = await consoleClient.waitForAfter(
+    casthubUninstallMark,
+    (m) => m.type === "desktopResult" && m.action === "uninstall" && m.appId === "casthub",
+    60000,
+    "desktopResult(casthub uninstall)"
+  );
+  assert(casthubUninstall.ok === true, "CastHub TV 卸载成功: " + casthubUninstall.message);
+  assert(stepByKey(casthubUninstall, "uninstall").command.includes(CASTHUB_PACKAGE), "卸载命令用 CastHub TV 包名");
+  const casthubFinalState = JSON.parse(fs.readFileSync(adbState, "utf8"));
+  assert(!casthubFinalState.packages[CASTHUB_PACKAGE], "fake 设备上 CastHub TV 已卸载");
+
+  console.log("[12/12] 自动匹配：先读电视系统属性，再决定装哪个资产 ...");
   // 老电视：Android 5.1（API 22）+ 只有 32 位 ABI → 红果必须选 android5 变体。
   const oldTvProps = {
     "ro.product.manufacturer": "OldBrand",

@@ -1,11 +1,11 @@
 {
   "name": "casthub-server",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "engines": {
     "node": ">=22.19.0"
   },
-  "description": "CastHub 局域网投屏中枢",
+  "description": "CastHub 局域网投屏中枢与电视应用助手",
   "main": "desktop/main.js",
   "scripts": {
     "start": "tsx src/index.ts",

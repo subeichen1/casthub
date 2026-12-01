@@ -23,7 +23,8 @@ const PACKAGE_BY_FILE = [
   ["hongguo", "rocks.aston.hongguotv"],
   // TVBox 六个变体共用一个包名。
   ["tvbox", "com.github.tvbox.osc.jun"],
-  ["aerial", AERIAL_PACKAGE]
+  ["aerial", AERIAL_PACKAGE],
+  ["casthub", "io.casthub.tv"]
 ];
 
 function env(name, fallback) {

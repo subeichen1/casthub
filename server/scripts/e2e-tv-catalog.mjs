@@ -17,6 +17,7 @@ const apkBytes = Buffer.from("PK-step2-apk-content");
 const hongguoSha = "b".repeat(64);
 const aerialSha = "a".repeat(64);
 const tvboxSha = "c".repeat(64);
+const casthubSha = "d".repeat(64);
 let builderMode = "ok";
 let catalogMode = "ok";
 let catalogRequests = 0;
@@ -123,6 +124,19 @@ const mockServer = http.createServer((req, res) => {
     return;
   }
 
+  if (url.startsWith("/repos/subeichen1/casthub/releases/latest")) {
+    if (builderMode === "all-fail") {
+      res.writeHead(500).end("fail");
+      return;
+    }
+    jsonResponse(res, {
+      tag_name: "v0.3.3",
+      published_at: "2026-11-26T16:00:51Z",
+      assets: [releaseAsset("CastHub-TV.apk", "https://github.com/example/CastHub-TV.apk", "sha256:" + casthubSha)]
+    });
+    return;
+  }
+
   if (url === "/checksums/hongguo.txt") {
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end(hongguoSha + "  hongguo-tv-9.9.9.apk\n");
@@ -177,6 +191,7 @@ async function main() {
   delete process.env.AERIAL_RELEASE_JSON;
   delete process.env.HONGGUO_RELEASE_JSON;
   delete process.env.TVBOX_RELEASE_JSON;
+  delete process.env.CASTHUB_RELEASE_JSON;
 
   const env = { CASTHUB_GITHUB_API_BASE: "http://127.0.0.1:" + mockPort };
 
@@ -189,6 +204,7 @@ async function main() {
   assert.equal(catalog.apps.hongguo.assets[0].digest, "sha256:" + hongguoSha, "checksum 文件归一化 digest");
   assert.equal(catalog.apps.aerial.assets[0].digest, "sha256:" + aerialSha, "asset.digest 优先");
   assert.equal(catalog.apps.tvbox.assets[0].digest, "sha256:" + tvboxSha, "TVBox digest");
+  assert.equal(catalog.apps.casthub.assets[0].digest, "sha256:" + casthubSha, "CastHub TV digest");
   const firstGeneratedAt = catalog.generatedAt;
 
   assertHeader("builder: unchanged keeps generatedAt");

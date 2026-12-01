@@ -67,6 +67,24 @@ const mockServer = http.createServer((req, res) => {
     );
     return;
   }
+  if (url.startsWith("/repos/subeichen1/casthub/releases/latest")) {
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        tag_name: "v0.3.3",
+        published_at: "2026-11-26T16:00:51Z",
+        assets: [
+          {
+            name: "CastHub-TV.apk",
+            browser_download_url: "https://github.com/example/CastHub-TV.apk",
+            size: apkBytes.length,
+            digest: "sha256:" + apkSha
+          }
+        ]
+      })
+    );
+    return;
+  }
   if (url === "/catalog-empty") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ schemaVersion: 1, generatedAt: new Date().toISOString(), mirrors: [], apps: {} }));
@@ -105,11 +123,17 @@ try {
   delete process.env.HONGGUO_RELEASE_JSON;
   delete process.env.AERIAL_RELEASE_JSON;
   delete process.env.TVBOX_RELEASE_JSON;
+  delete process.env.CASTHUB_RELEASE_JSON;
   clearReleaseCache();
 
   const aerial = findTvApp("aerial");
   const tvbox = findTvApp("tvbox");
-  assert(aerial && tvbox, "找到 Aerial / TVBox 应用定义");
+  const casthub = findTvApp("casthub");
+  assert(aerial && tvbox && casthub, "找到 Aerial / TVBox / CastHub TV 应用定义");
+  assert(casthub.installKind === "app" && casthub.variants.length === 1, "CastHub TV 是单变体普通应用");
+  const casthubRelease = await fetchAppRelease(casthub, casthub.variants[0], { force: true });
+  assert(casthubRelease.release?.tag === "v0.3.3", "CastHub 走 /releases/latest 并识别版本: " + casthubRelease.release?.tag);
+  assert(casthubRelease.release?.apkName === "CastHub-TV.apk", "CastHub 资产名精确匹配: " + casthubRelease.release?.apkName);
 
   const defaultAuto = matchVariantForDevice(
     aerial,

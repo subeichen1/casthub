@@ -1130,15 +1130,25 @@
     return size + " B";
   }
 
-  function tvDesktopAppName() {
+  function selectedTvDesktopApp() {
     const info = state.tvDesktop;
-    return (info && info.appName) || "Aerial";
+    if (!info || !Array.isArray(info.apps)) return null;
+    const selected = state.tvDesktopAppId || info.activeAppId || null;
+    return info.apps.find(function (app) {
+      return app.id === selected;
+    }) || null;
+  }
+
+  function tvDesktopAppName() {
+    const app = selectedTvDesktopApp();
+    return (app && app.name) || (state.tvDesktop && state.tvDesktop.appName) || "Aerial";
   }
 
   function tvDesktopInstallLabel(busy) {
     if (busy) return "正在执行…";
+    const app = selectedTvDesktopApp();
     const info = state.tvDesktop;
-    const kind = (info && info.installKind) || "launcher";
+    const kind = (app && app.installKind) || (info && info.installKind) || "launcher";
     return kind === "launcher" ? "一键安装桌面" : "安装 " + tvDesktopAppName();
   }
 
@@ -1227,8 +1237,9 @@
     els.tvDesktopPanel.hidden = false;
 
     const apps = Array.isArray(info.apps) ? info.apps : [];
-    const appName = info.appName || "Aerial";
-    const installKind = info.installKind || "launcher";
+    let appName = info.appName || "Aerial";
+    let installKind = info.installKind || "launcher";
+    let selectionPending = false;
     if (apps.length) {
       const previousApp = els.tvDesktopApp.value || state.tvDesktopAppId || info.activeAppId || apps[0].id;
       els.tvDesktopApp.innerHTML = "";
@@ -1245,6 +1256,14 @@
       const active = apps.find(function (app) {
         return app.id === els.tvDesktopApp.value;
       }) || apps[0];
+      appName = active.name || appName;
+      installKind = active.installKind || installKind;
+      selectionPending =
+        (!!info.activeAppId && active.id !== info.activeAppId) ||
+        (!!state.tvDesktopVariantId &&
+          state.tvDesktopVariantId !== "auto" &&
+          !!info.variantId &&
+          state.tvDesktopVariantId !== info.variantId);
       const variants = Array.isArray(active.variants) ? active.variants : [];
       const manualVariant = state.tvDesktopVariantId && state.tvDesktopVariantId !== "auto";
       const previousVariant = els.tvDesktopVariant.value || (manualVariant ? state.tvDesktopVariantId : "auto");
@@ -1289,9 +1308,11 @@
       }
       if (els.tvDesktopFooterHint) {
         els.tvDesktopFooterHint.textContent =
-          active.installKind === "launcher"
-            ? "安装包不随 CastHub 分发，安装时从 GitHub 官方发布页（或官网镜像）下载；提供 SHA-256 时强制校验，未提供时会在开始前要求确认来源可信。adb 缺失时可点下方按钮查看下载地址。还原只做通用步骤，品牌定制项请用官方脚本。"
-            : "安装包不随 CastHub 分发，安装时从 GitHub 官方发布页下载；提供 SHA-256 时强制校验，未提供时会在开始前要求确认来源可信。adb 缺失时可点下方按钮查看下载地址。普通应用只做卸载，不涉及桌面还原。";
+          active.id === "casthub"
+            ? "安装包随 CastHub Releases 发布，由本机从 GitHub 下载并强制校验 SHA-256。adb 缺失时可点下方按钮查看下载地址。电视端不接管桌面，装完在应用列表里打开即可。"
+            : active.installKind === "launcher"
+              ? "安装包不随 CastHub 分发，安装时从 GitHub 官方发布页（或官网镜像）下载；提供 SHA-256 时强制校验，未提供时会在开始前要求确认来源可信。adb 缺失时可点下方按钮查看下载地址。还原只做通用步骤，品牌定制项请用官方脚本。"
+              : "安装包不随 CastHub 分发，安装时从 GitHub 官方发布页下载；提供 SHA-256 时强制校验，未提供时会在开始前要求确认来源可信。adb 缺失时可点下方按钮查看下载地址。普通应用只做卸载，不涉及桌面还原。";
       }
     }
 
@@ -1349,7 +1370,9 @@
     if (info.variantSource && info.variantSource !== "manual") {
       addLine("匹配方式", info.variantReason || "按系统属性自动匹配");
     }
-    if (info.release) {
+    if (selectionPending) {
+      addLine(appName, "正在读取最新版本信息…");
+    } else if (info.release) {
       const release = info.release;
       addLine(
         appName,
@@ -1366,7 +1389,7 @@
 
     const deviceId = selectedTvDesktopDeviceId();
     const installed = deviceId ? state.tvDesktopInstalled[deviceId] : null;
-    if (deviceId) {
+    if (deviceId && !selectionPending) {
       if (state.tvDesktopInstalledPending === deviceId) {
         addLine("电视上的 " + appName, "正在读取…");
       } else if (installed && installed.error) {
@@ -1386,7 +1409,10 @@
     }
 
     setTvDesktopBusy(state.tvDesktopBusy);
-    if (deviceId && !installed && state.tvDesktopInstalledPending !== deviceId) {
+    if (selectionPending) {
+      els.tvDesktopInstallBtn.disabled = true;
+      els.tvDesktopUninstallBtn.disabled = true;
+    } else if (deviceId && !installed && state.tvDesktopInstalledPending !== deviceId) {
       queryTvDesktopInstalled(deviceId);
     }
     els.tvDesktopInstallBtn.textContent = state.tvDesktopBusy
@@ -1487,8 +1513,9 @@
         return;
       }
       const info = state.tvDesktop || {};
-      const appName = info.appName || "Aerial";
-      const isLauncher = (info.installKind || "launcher") === "launcher";
+      const selectedApp = selectedTvDesktopApp();
+      const appName = (selectedApp && selectedApp.name) || info.appName || "Aerial";
+      const isLauncher = ((selectedApp && selectedApp.installKind) || info.installKind || "launcher") === "launcher";
       const variantName = info.variantName ? "（" + info.variantName + "）" : "";
       if (
         !window.confirm(
@@ -1500,9 +1527,11 @@
         return;
       }
       const payload = { type: "installDesktop", deviceId: target.deviceId };
-      if (info.activeAppId) payload.appId = info.activeAppId;
+      if (selectedApp) payload.appId = selectedApp.id;
+      else if (info.activeAppId) payload.appId = info.activeAppId;
       // 自动匹配时把 "auto" 传给中枢，让它在真正安装前按当时的系统属性再确认一次变体。
       if (state.tvDesktopVariantId === "auto") payload.variantId = "auto";
+      else if (state.tvDesktopVariantId) payload.variantId = state.tvDesktopVariantId;
       else if (info.variantId) payload.variantId = info.variantId;
       const customUrl = els.tvDesktopCustomUrl.value.trim();
       if (customUrl) payload.apkUrl = customUrl;
@@ -1535,8 +1564,9 @@
         return;
       }
       const info = state.tvDesktop || {};
-      const appName = info.appName || "Aerial";
-      const isLauncher = (info.installKind || "launcher") === "launcher";
+      const selectedApp = selectedTvDesktopApp();
+      const appName = (selectedApp && selectedApp.name) || info.appName || "Aerial";
+      const isLauncher = ((selectedApp && selectedApp.installKind) || info.installKind || "launcher") === "launcher";
       if (
         !window.confirm(
           isLauncher
@@ -1551,9 +1581,12 @@
       setTvDesktopStatus(isLauncher ? "正在还原…" : "正在卸载…", false);
       setTvDesktopProgress(0);
       const uninstallPayload = { type: "uninstallDesktop", deviceId: target.deviceId };
-      if (info.activeAppId) uninstallPayload.appId = info.activeAppId;
+      if (selectedApp) uninstallPayload.appId = selectedApp.id;
+      else if (info.activeAppId) uninstallPayload.appId = info.activeAppId;
       // 卸载必须针对具体变体（包名），不能用 auto。
-      if (info.variantId) uninstallPayload.variantId = info.variantId;
+      if (state.tvDesktopVariantId && state.tvDesktopVariantId !== "auto") {
+        uninstallPayload.variantId = state.tvDesktopVariantId;
+      } else if (info.variantId) uninstallPayload.variantId = info.variantId;
       if (!send(uninstallPayload)) {
         setTvDesktopBusy(false);
         setTvDesktopProgress(null);

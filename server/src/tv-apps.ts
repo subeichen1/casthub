@@ -3,7 +3,7 @@
 
 import tvAppsMeta from "./tv-apps-meta.json";
 
-export type TvAppId = "aerial" | "hongguo" | "tvbox";
+export type TvAppId = "casthub" | "aerial" | "hongguo" | "tvbox";
 
 /** 同一个应用的不同发行变体（独立包名，可同时安装）。 */
 export interface TvAppVariant {
@@ -73,6 +73,30 @@ function appMeta(id: TvAppId): Pick<TvAppDefinition, "repo" | "releaseTagPattern
   if (!entry) throw new Error("tv-apps-meta.json 缺少应用: " + id);
   return { repo: entry.repo, releaseTagPattern: entry.releaseTagPattern };
 }
+
+const CASTHUB: TvAppDefinition = {
+  id: "casthub",
+  name: "CastHub TV",
+  vendor: "CastHub 官方",
+  description: "CastHub 官方 Android TV 接收端，安装后用电视上显示的地址与 8 位配对码连接电脑投屏（不接管桌面）。",
+  homepage: "https://github.com/subeichen1/casthub",
+  ...appMeta("casthub"),
+  installKind: "app",
+  defaultVariant: "standard",
+  variants: [
+    {
+      id: "standard",
+      name: "官方版",
+      description: "官方电视接收端，支持遥控器操作与 8 位安全配对码。",
+      packageName: "io.casthub.tv",
+      activity: "io.casthub.tv/.MainActivity",
+      minSdk: 23,
+      autoPriority: 100,
+      assetName: "CastHub-TV.apk"
+    }
+  ],
+  notice: "CastHub TV 是 CastHub 官方电视接收端，安装包随 CastHub Releases 发布；安装后按电视上显示的地址与 8 位配对码连接电脑。建议电视端与 PC 端保持同一版本。"
+};
 
 const AERIAL: TvAppDefinition = {
   id: "aerial",
@@ -232,7 +256,7 @@ const TVBOX: TvAppDefinition = {
     "TVBox 是第三方影视聚合客户端，CastHub 只负责下载官方构建并用 adb 安装，不对内容来源与合规性负责；源地址需要自己在应用里配置。六个变体共用同一个包名 com.github.tvbox.osc.jun，同一台电视只能装一个，换版本请先卸载。"
 };
 
-export const TV_APPS: readonly TvAppDefinition[] = [AERIAL, HONGGUO, TVBOX];
+export const TV_APPS: readonly TvAppDefinition[] = [CASTHUB, AERIAL, HONGGUO, TVBOX];
 
 export function findTvApp(appId: string | null | undefined): TvAppDefinition | null {
   if (!appId) return null;

@@ -173,6 +173,7 @@
     .tv-desktop-head-status.ok { color: var(--green); }
     .tv-desktop-head-status.bad { color: #fca5a5; }
     .tv-desktop-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+    .tv-desktop-row[hidden] { display: none; }
     .tv-desktop-row label { color: var(--muted); font-size: 12px; white-space: nowrap; }
     .tv-desktop-row select {
       flex: 1;
@@ -343,7 +344,7 @@
         <h2>电视助手</h2>
         <span id="tvDesktopAdbStatus" class="tv-desktop-head-status"></span>
       </div>
-      <div class="hint" style="margin-top:0" id="tvDesktopIntro">把电视桌面换成 Apple TV 风格（Aerial 开源项目），或安装红果短剧等电视应用。需要先在电视上开启 ADB 调试，并按电视提示允许调试授权。</div>
+      <div class="hint" style="margin-top:0" id="tvDesktopIntro">把电视桌面换成 Apple TV 风格（Aerial 开源项目），或安装 CastHub TV、红果短剧等电视应用。需要先在电视上开启 ADB 调试，并按电视提示允许调试授权。</div>
       <div class="tv-desktop-row">
         <label for="tvDesktopApp">应用</label>
         <select id="tvDesktopApp"></select>
