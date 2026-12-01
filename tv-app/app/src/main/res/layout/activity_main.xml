@@ -72,7 +72,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:gravity="center"
-            android:text="在电脑浏览器打开 http://&lt;PC局域网IP&gt;:9420 控制台，输入上方地址和配对码"
+            android:text="在电脑浏览器打开 http://&lt;PC局域网IP&gt;:9420 控制台，输入上方地址和配对码。\n配对码会保存在电视上，电视或电脑重启后无需重新配对。"
             android:textColor="#CBD5E1"
             android:textSize="18sp" />
 
@@ -90,7 +90,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="28dp"
-            android:text="重新生成配对码"
+            android:text="重新生成配对码（需重新配对）"
             android:textSize="18sp" />
     </LinearLayout>
 </FrameLayout>

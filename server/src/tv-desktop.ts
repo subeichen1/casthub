@@ -21,6 +21,8 @@ import {
   parseDeviceProfile,
   variantSummary
 } from "./tv-apps";
+import { installFailureGuide, resolveTvInstallPolicy, type TvInstallGuide } from "./tv-install-policy";
+import { pushTclMultiscreenApk } from "./tcl-multiscreen";
 import { resolveTvAppRelease, type TvReleaseResolverOptions } from "./tv-release-resolver";
 import { fetch as undiciFetch } from "undici";
 import type { NetworkSettingsService } from "./network-config";
@@ -108,6 +110,10 @@ export interface TvDesktopInfo {
   variantSource: "manual" | "auto" | "fallback";
   /** 一句话说明为什么选这个变体（面板直接显示）。 */
   variantReason: string;
+  /** 品牌安装指引；TCL / 雷鸟会返回 U 盘安装步骤，其余品牌通常为 null。 */
+  installGuide: TvInstallGuide | null;
+  /** 不阻断安装、但值得提前告诉用户的品牌注意事项（如小米的未知来源开关）。 */
+  brandTip: string | null;
   installed?: TvDesktopInstalledInfo;
 }
 
@@ -143,6 +149,10 @@ export interface TvDesktopResult {
   variantSource: "manual" | "auto" | "fallback";
   variantReason: string;
   deviceProfile: TvDeviceProfile | null;
+  /** 本次安装跳过了 ADB（如 TCL）或失败后给出的替代安装指引。 */
+  installGuide?: TvInstallGuide | null;
+  /** 本次安装对应的品牌注意事项。 */
+  brandTip?: string | null;
 }
 
 interface ToolResult {
@@ -863,7 +873,10 @@ export function explainAdbFailure(output: string): string | null {
     return "电视未授权这台电脑的 adb 调试。请在电视上勾选「始终允许」并确认调试授权弹窗，然后重试。";
   }
   if (text.includes("install_failed_user_restricted")) {
-    return "电视拒绝安装：请在电视的开发者选项里允许「USB 安装」/关闭「安装未知来源限制」后重试。";
+    return "电视拒绝安装（INSTALL_FAILED_USER_RESTRICTED）：请在电视的开发者选项里允许「USB 安装」/关闭「安装未知来源限制」后重试。";
+  }
+  if (text.includes("install_failed_verification_failure")) {
+    return "电视固件拒绝了 ADB 安装（INSTALL_FAILED_VERIFICATION_FAILURE），请改用 U 盘安装。常见于 TCL / 雷鸟电视。";
   }
   if (text.includes("install_failed_insufficient_storage")) return "电视存储空间不足，无法安装 APK。";
   if (text.includes("install_failed_update_incompatible")) return "电视上已装同名但签名不同的应用，请先卸载再装。";
@@ -1147,6 +1160,17 @@ export function compareVersions(a: string | null, b: string | null): number | nu
   return 0;
 }
 
+/** TCL 多屏互动协议里的显示用版本号；真正安装版本由 APK 自身决定。 */
+function tclDisplayVersionCode(release: TvAppReleaseInfo | null): number {
+  const match = String(release?.version ?? "").match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+  if (!match) return 1;
+  const major = Number(match[1]) || 0;
+  const minor = Number(match[2]) || 0;
+  const patch = Number(match[3]) || 0;
+  const value = major * 1_000_000 + minor * 1_000 + patch;
+  return Math.max(1, Math.min(2_147_483_647, value));
+}
+
 /** 查询电视上已装的目标包版本；未安装返回 installed=false。 */
 async function queryInstalledVersion(
   adbPath: string,
@@ -1281,6 +1305,17 @@ export class TvDesktopService {
     let match: TvVariantMatch;
     if (manual) {
       match = { variant: manual, source: "manual", reason: "手动选择" };
+      // 手动选变体时也要读品牌：TCL 的安装拦截与变体无关，面板必须提前显示 U 盘指引。
+      if (options?.deviceId && adb.available && adb.path) {
+        try {
+          const target = targetOf(devices, options.deviceId);
+          const serial = serialFor(target.ip as string);
+          await runTool(adb.path, ["connect", serial], ADB_CONNECT_TIMEOUT_MS);
+          profile = await probeDeviceProfile(adb.path, serial);
+        } catch {
+          profile = null;
+        }
+      }
     } else if (options?.deviceId && adb.available && adb.path) {
       try {
         const target = targetOf(devices, options.deviceId);
@@ -1295,6 +1330,7 @@ export class TvDesktopService {
     }
     const variant = match.variant;
     const releaseResult = await fetchAppRelease(app, variant, { force: options?.force, ...this.releaseOptions() });
+    const installPolicy = resolveTvInstallPolicy(profile, app, { variant, release: releaseResult.release });
     const info: TvDesktopInfo = {
       adb,
       release: releaseResult.release,
@@ -1323,7 +1359,9 @@ export class TvDesktopService {
       installKind: app.installKind,
       deviceProfile: profile,
       variantSource: match.source,
-      variantReason: match.reason
+      variantReason: match.reason,
+      installGuide: installPolicy.guide,
+      brandTip: installPolicy.tip
     };
     if (options?.deviceId) {
       info.installed = await this.installedInfo(devices, options.deviceId, adb, releaseResult.release, app, variant);
@@ -1393,6 +1431,8 @@ export class TvDesktopService {
       onProgress?: (percent: number) => void;
       appId?: string;
       variantId?: string;
+      /** adb = 默认一键安装；multiscreen = TCL 多屏互动推送（没有 U 盘时的兜底）。 */
+      installMethod?: "adb" | "multiscreen";
     }
   ): Promise<TvDesktopResult> {
     const app = findTvApp(options?.appId) ?? aerialApp();
@@ -1403,6 +1443,8 @@ export class TvDesktopService {
     let profile: TvDeviceProfile | null = null;
     this.begin(app.installKind === "launcher" ? "安装" : "安装" + app.name);
     const steps: TvDesktopStep[] = [];
+    let installGuide: TvInstallGuide | null = null;
+    let brandTip: string | null = null;
     const fail = (message: string, release: TvAppReleaseInfo | null): TvDesktopResult => ({
       action: "install",
       ok: false,
@@ -1415,7 +1457,9 @@ export class TvDesktopService {
       packageName: variant.packageName,
       variantSource,
       variantReason,
-      deviceProfile: profile
+      deviceProfile: profile,
+      installGuide,
+      brandTip
     });
     try {
       // 自定义地址先校验再碰 adb：地址非法时不该在电视上留下任何动作。
@@ -1442,32 +1486,76 @@ export class TvDesktopService {
         variantSource = probed.match.source;
         variantReason = probed.match.reason;
         profile = probed.profile;
+      } else {
+        // 手动指定变体时也要读品牌：TCL 的安装拦截与变体无关，必须在 adb install 前判断。
+        await runTool(adb.path, ["connect", serial], ADB_CONNECT_TIMEOUT_MS);
+        profile = await probeDeviceProfile(adb.path, serial);
       }
 
-      let release: TvAppReleaseInfo | null;
+      // 品牌前置判断：TCL / 雷鸟固件会拒绝所有 adb install，直接返回 U 盘安装指引。
+      // 但用户明确选择「多屏互动推送」时，TCL 不需要走 adb install，继续下载 APK 后走 6553 推送。
+      const customRelease = (): TvAppReleaseInfo => ({
+        appId: app.id,
+        variantId: variant.id,
+        packageName: variant.packageName,
+        tag: "custom",
+        version: "",
+        apkName: variant.assetName.replace("{version}", "custom"),
+        apkUrl: customUrl as string,
+        sizeBytes: 0,
+        sha256: null,
+        publishedAt: null,
+        channel: "custom"
+      });
+      let release: TvAppReleaseInfo | null = null;
       let mirrors: string[] = [];
-      if (customUrl) {
-        release = {
-          appId: app.id,
-          variantId: variant.id,
-          packageName: variant.packageName,
-          tag: "custom",
-          version: "",
-          apkName: variant.assetName.replace("{version}", "custom"),
-          apkUrl: customUrl,
-          sizeBytes: 0,
-          sha256: null,
-          publishedAt: null,
-          channel: "custom"
-        };
-      } else {
+      const loadRelease = async (): Promise<TvAppReleaseInfo | null> => {
+        if (customUrl) return customRelease();
         const fetched = await fetchAppRelease(app, variant, this.releaseOptions());
-        release = fetched.release;
         mirrors = fetched.mirrors;
+        return fetched.release;
+      };
+
+      let installPolicy = resolveTvInstallPolicy(profile, app, { variant });
+      installGuide = installPolicy.guide;
+      brandTip = installPolicy.tip;
+      if (options?.installMethod === "multiscreen" && installPolicy.brandId !== "tcl") {
+        return fail("多屏互动推送仅适用于 TCL / 雷鸟电视", null);
+      }
+      if (!installPolicy.adbInstallAllowed && installGuide && options?.installMethod !== "multiscreen") {
+        // 尽量带上真实发布资产名（例如 hongguo-tv-0.2.182.apk）；获取失败也不影响 U 盘指引。
+        try {
+          release = await loadRelease();
+        } catch {
+          release = null;
+        }
+        if (release) {
+          installPolicy = resolveTvInstallPolicy(profile, app, { variant, release });
+          installGuide = installPolicy.guide;
+          brandTip = installPolicy.tip;
+        }
+        const brandCtx: ExecContext = { adbPath: adb.path, steps };
+        await runStep(brandCtx, {
+          key: "brand-check",
+          title: "检查电视品牌",
+          args: ["-s", serial, "shell", "getprop", "ro.product.brand"],
+          required: false
+        });
+        return fail(installGuide?.summary ?? "请按 U 盘步骤安装", release);
+      }
+
+      try {
+        release = await loadRelease();
+      } catch (error) {
+        return fail(errorMessage(error), null);
       }
       if (!release) {
         return fail("无法获取 " + app.name + " 安装包地址", null);
       }
+      // 用真实资产名刷新安装指引，避免静态模板里的 {version} 占位符显示成空文件名。
+      installPolicy = resolveTvInstallPolicy(profile, app, { variant, release });
+      installGuide = installPolicy.guide;
+      brandTip = installPolicy.tip;
       if (!release.sha256 && !options?.allowUnverified) {
         return fail(app.name + " 安装包未提供 SHA-256，无法验证完整性；请确认来源可信后重试", release);
       }
@@ -1496,23 +1584,64 @@ export class TvDesktopService {
       }
 
       const ctx: ExecContext = { adbPath: adb.path, steps };
-      const outcome =
-        app.installKind === "launcher"
-          ? await launcherInstallSteps(ctx, serial, apkPath)
-          : await appInstallSteps(ctx, serial, apkPath, variant, app.name, sharedPackageApp(app));
-      if (!outcome.ok) {
-        return fail(outcome.failure ?? "安装失败", release);
+      if (options?.installMethod === "multiscreen") {
+        // TCL 多屏互动：下载好的 APK 由本地 HTTP 服务提供，电视通过 adb reverse 访问并拉起系统安装器。
+        const pushStep: TvDesktopStep = {
+          key: "multiscreen",
+          title: "多屏互动推送",
+          command: "tcp://" + String(target.ip) + ":6553",
+          ok: false,
+          required: true,
+          output: "正在连接电视多屏互动服务…"
+        };
+        steps.push(pushStep);
+        try {
+          const pushed = await pushTclMultiscreenApk({
+            adbPath: adb.path,
+            serial,
+            tvIp: target.ip as string,
+            apkPath,
+            packageName: variant.packageName,
+            appName: app.name,
+            versionCode: tclDisplayVersionCode(release),
+            onProgress: (progress) => options?.onProgress?.(progress.percent)
+          });
+          pushStep.ok = pushed.ok;
+          pushStep.output = pushed.details.join("\n") + (pushed.ok ? "" : "\n" + pushed.message);
+          if (!pushed.ok) return fail(pushed.message, release);
+        } catch (error) {
+          pushStep.output = "多屏互动推送失败: " + errorMessage(error);
+          return fail(pushStep.output, release);
+        }
+      } else {
+        const outcome =
+          app.installKind === "launcher"
+            ? await launcherInstallSteps(ctx, serial, apkPath)
+            : await appInstallSteps(ctx, serial, apkPath, variant, app.name, sharedPackageApp(app));
+        if (!outcome.ok) {
+          const failureGuide = installFailureGuide(outcome.failure ?? "", installPolicy, app, { variant, release });
+          if (failureGuide) installGuide = failureGuide;
+          return fail(outcome.failure ?? "安装失败", release);
+        }
       }
       let verification: TvDesktopVerification;
       let message: string;
       if (app.installKind === "launcher") {
         verification = await verifyLauncherInstall(ctx, serial);
-        message = verification.homeLauncher
+      } else {
+        verification = await verifyAppInstall(ctx, serial, variant);
+      }
+      const installed = verification.homeLauncher;
+      if (options?.installMethod === "multiscreen") {
+        message = installed
+          ? app.name + " 已通过多屏互动安装完成，可在电视应用列表里打开"
+          : app.name + " 多屏互动推送已完成，但没在包列表里查到 " + variant.packageName + "，请在电视上确认安装结果。";
+      } else if (app.installKind === "launcher") {
+        message = installed
           ? "Aerial 已安装并接管默认桌面"
           : "Aerial 已安装，但未成为默认桌面。请在电视「设置 → 应用 → 默认应用」里把桌面设为 Aerial，或按 Home 键时选择 Aerial。";
       } else {
-        verification = await verifyAppInstall(ctx, serial, variant);
-        message = verification.homeLauncher
+        message = installed
           ? app.name + " 已安装完成，可在电视应用列表里打开"
           : app.name + " 安装命令已执行，但没在包列表里查到 " + variant.packageName + "，请在电视上确认安装结果。";
       }
@@ -1528,7 +1657,10 @@ export class TvDesktopService {
         packageName: variant.packageName,
         variantSource,
         variantReason,
-        deviceProfile: profile
+        deviceProfile: profile,
+        // 成功安装后不再展示前置的 U 盘/设置指引；多屏互动成功尤其不能残留“没有 U 盘”的提示。
+        installGuide: null,
+        brandTip
       };
     } catch (error) {
       return fail(errorMessage(error), null);

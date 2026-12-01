@@ -16,6 +16,7 @@ import {
 import {
   createSubtitleStrippedVideo,
   detectEmbeddedSubtitleTools,
+  type EmbeddedSubtitleProbe,
   extractEmbeddedSubtitleToSrt,
   probeEmbeddedSubtitles,
   selectEmbeddedSubtitleTrack,
@@ -156,38 +157,14 @@ export function attachConsoleWs(
     return /[?&]subtitles=0(?:&|$)/.test(mediaUrl) ? mediaUrl : `${mediaUrl}&subtitles=0`;
   };
 
-  const prepareDlnaSubtitlePlan = async (
+  /** 把选中的内嵌文本字幕抽成外挂 SRT，并生成一份去字幕副本供 DLNA 播放。 */
+  const prepareServerSubtitlePlan = async (
     target: string,
-    mode: SubtitleMode,
     requestedStreamIndex: number | undefined,
     mediaUrl: string,
     realRoot: string,
+    probe: EmbeddedSubtitleProbe,
   ): Promise<DlnaSubtitlePlan> => {
-    if (mode === "off") {
-      return { mediaUrl: withSubtitleFlag(mediaUrl, true), subtitleUrl: null };
-    }
-    if (mode === "auto") {
-      const probe = await probeEmbeddedSubtitles(target);
-      if (!probe.available) {
-        // ffmpeg/ffprobe 缺失只影响“内嵌字幕探测”，不应连带禁用已有的外挂字幕。
-        const external = await externalSubtitleUrl(target, realRoot);
-        if (external) return { mediaUrl, subtitleUrl: external };
-        return {
-          mediaUrl: withSubtitleFlag(mediaUrl, true),
-          subtitleUrl: null,
-          warning: "无法检测内嵌字幕，请安装 ffmpeg/ffprobe，或改用服务器字幕模式",
-        };
-      }
-      if (probe.tracks.length > 0) {
-        return { mediaUrl: withSubtitleFlag(mediaUrl, true), subtitleUrl: null };
-      }
-      return { mediaUrl, subtitleUrl: await externalSubtitleUrl(target, realRoot) };
-    }
-
-    const probe = await probeEmbeddedSubtitles(target);
-    if (!probe.available) {
-      throw new Error("无法检测内嵌字幕，请安装 ffmpeg/ffprobe，或改用服务器字幕模式");
-    }
     const textTracks = probe.tracks.filter((track) => track.kind === "text");
     if (textTracks.length === 0) {
       if (probe.tracks.some((track) => track.kind === "bitmap")) {
@@ -231,6 +208,60 @@ export function attachConsoleWs(
         options.mediaSigningKey,
       ),
     };
+  };
+
+  const prepareDlnaSubtitlePlan = async (
+    target: string,
+    mode: SubtitleMode,
+    requestedStreamIndex: number | undefined,
+    mediaUrl: string,
+    realRoot: string,
+  ): Promise<DlnaSubtitlePlan> => {
+    if (mode === "off") {
+      return { mediaUrl: withSubtitleFlag(mediaUrl, true), subtitleUrl: null };
+    }
+    if (mode === "auto") {
+      const probe = await probeEmbeddedSubtitles(target);
+      if (!probe.available) {
+        // ffmpeg/ffprobe 缺失只影响“内嵌字幕探测”，不应连带禁用已有的外挂字幕。
+        const external = await externalSubtitleUrl(target, realRoot);
+        if (external) return { mediaUrl, subtitleUrl: external };
+        return {
+          mediaUrl: withSubtitleFlag(mediaUrl, true),
+          subtitleUrl: null,
+          warning: "无法检测内嵌字幕，请安装 ffmpeg/ffprobe，或改用服务器字幕模式",
+        };
+      }
+      if (probe.tracks.length > 0) {
+        const selected = await selectEmbeddedSubtitleTrack(probe.tracks, { requestedStreamIndex });
+        // 不少电视的 DLNA 播放器只认 MP4 mov_text / SRT，MKV 里的 ASS/SSA 会被直接忽略。
+        if (selected && (selected.codecName === "ass" || selected.codecName === "ssa")) {
+          try {
+            return await prepareServerSubtitlePlan(
+              target,
+              requestedStreamIndex,
+              mediaUrl,
+              realRoot,
+              probe,
+            );
+          } catch (error) {
+            return {
+              mediaUrl: withSubtitleFlag(mediaUrl, true),
+              subtitleUrl: null,
+              warning: `内嵌 ${selected.codecName.toUpperCase()} 字幕无法自动转为服务器字幕（${(error as Error).message}），已交给电视直接渲染`,
+            };
+          }
+        }
+        return { mediaUrl: withSubtitleFlag(mediaUrl, true), subtitleUrl: null };
+      }
+      return { mediaUrl, subtitleUrl: await externalSubtitleUrl(target, realRoot) };
+    }
+
+    const probe = await probeEmbeddedSubtitles(target);
+    if (!probe.available) {
+      throw new Error("无法检测内嵌字幕，请安装 ffmpeg/ffprobe，或改用服务器字幕模式");
+    }
+    return prepareServerSubtitlePlan(target, requestedStreamIndex, mediaUrl, realRoot, probe);
   };
 
   interface CastToDeviceOptions {
@@ -511,9 +542,21 @@ export function attachConsoleWs(
             broadcastDevices();
             break;
           }
+          case "reconnectDevice": {
+            const id = String(msg.id ?? "");
+            if (!devices.reconnect(id)) {
+              sendJson(ws, { type: "error", message: "设备不存在或已在线" });
+              break;
+            }
+            broadcastDevices();
+            console.log(`[console] 重连设备 ${id}`);
+            break;
+          }
           case "refreshDevices": {
+            const reconnecting = devices.reconnectOffline();
             await dlna.discover();
             broadcastDevices();
+            sendJson(ws, { type: "devicesRefreshed", reconnecting });
             break;
           }
           case "getHistory": {
@@ -762,6 +805,7 @@ export function attachConsoleWs(
                 allowUnverified: msg.allowUnverified === true,
                 appId: msg.appId === undefined ? undefined : String(msg.appId),
                 variantId: msg.variantId === undefined ? undefined : String(msg.variantId),
+                installMethod: msg.installMethod === "multiscreen" ? "multiscreen" : msg.installMethod === "adb" ? "adb" : undefined,
                 onProgress: (percent) => {
                   sendJson(ws, { type: "desktopProgress", action: "install", percent });
                 }

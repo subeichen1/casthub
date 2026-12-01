@@ -13,13 +13,13 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Android%20TV%20%7C%20DLNA-0ea5e9" alt="Windows / Android TV / DLNA" />
 </p>
 
-CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控制台和 Android TV 客户端** 三部分组成。它可以把电脑上的本地视频直接投到电视播放，不需要数据线，不需要 U 盘，也不会上传云端。对于不能安装 App 的电视，CastHub 还提供 DLNA/UPnP 降级模式，尽可能覆盖更多家庭设备。内置电视助手可通过 ADB 一键安装官方 CastHub TV 电视端，也能管理 Aerial、红果短剧 TV、TVBox 等电视应用。
+CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控制台和 Android TV 客户端** 三部分组成。它可以把电脑上的本地视频直接投到电视播放，不需要数据线，不需要 U 盘，也不会上传云端。对于不能安装 App 的电视，CastHub 还提供 DLNA/UPnP 降级模式，尽可能覆盖更多家庭设备。内置电视助手可通过 ADB 一键安装官方 CastHub TV 电视端，也能管理 Aerial、红果短剧 TV、TVBox 等电视应用，并为 TCL / 雷鸟等品牌提供 U 盘与多屏互动安装指引；设备配对信息持久化，电视或 PC 重启后自动重连。
 
-**English** — CastHub is an open-source, self-hosted LAN casting tool that streams local videos from your PC to Android TV and DLNA-enabled TVs. No cables, USB drives, or cloud uploads required. It also includes the official CastHub TV receiver and an ADB-powered TV app assistant.
+**English** — CastHub is an open-source, self-hosted LAN casting tool that streams local videos from your PC to Android TV and DLNA-enabled TVs. No cables, USB drives, or cloud uploads required. It also includes the official CastHub TV receiver, an ADB-powered TV app assistant with TCL multiscreen guidance, persistent pairing, and DLNA subtitle handling.
 
 ![CastHub 浏览器控制台](docs/console-playing.png)
 
-> 当前版本：**v0.3.4**。主线投屏链路已通过自动化端到端测试；DLNA 是兼容性降级路径，具体限制见 [DLNA 兼容模式](#dlna-兼容模式降级)。
+> 当前版本：**v0.3.5**。主线投屏链路已通过自动化端到端测试；DLNA 是兼容性降级路径，具体限制见 [DLNA 兼容模式](#dlna-兼容模式降级)。
 
 ## 核心特性
 
@@ -29,7 +29,7 @@ CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控
 | **DLNA 兼容** | 电视装不了 App 时，自动发现并驱动电视自带的 DLNA/UPnP 播放器。 |
 | **播放历史** | 按文件路径保存播放位置；再次投同一文件默认续播，可从控制台管理历史。 |
 | **Windows 桌面端** | 免安装 portable 版，双击即用，可放 U 盘携带；支持同目录 `config.json`。 |
-| **Android TV 客户端** | Kotlin + Media3/ExoPlayer 原生播放，支持遥控器操作与 8 位安全配对码。 |
+| **Android TV 客户端** | Kotlin + Media3/ExoPlayer 原生播放，支持遥控器操作与 8 位安全配对码；配对信息持久化，电视/PC 重启后自动重连。 |
 | **局域网直连** | PC 与电视直接传输媒体流，不经过云端；支持 HTTP Range，进度拖动可靠。 |
 | **电视应用助手** | 通过 ADB 自动匹配电视 ABI/SDK，索引 GitHub Releases 并安装 CastHub TV（官方电视端）、Aerial / TVBox / 红果短剧 TV；支持镜像加速与 SHA-256 校验。 |
 | **零构建控制台** | 原生 HTML/CSS/JavaScript，无需前端构建工具，打开浏览器即可使用。 |
@@ -113,10 +113,10 @@ curl -fsSL https://github.com/subeichen1/casthub/releases/latest/download/instal
 
 控制台包含以下主要区域：
 
-- **设备**：输入电视显示的 `ws://<电视 IP>:9417` 和 8 位配对码，添加并查看设备在线状态；
+- **设备**：输入电视显示的 `ws://<电视 IP>:9417` 和 8 位配对码，添加并查看设备在线状态；配对记录保存在 `data/devices.json`，PC 重启后自动恢复并重连；电视端配对码也保存在本地，电视重启后无需重新配对。离线时可点卡片上的「重连」，或点「刷新设备」重新扫描并重连所有离线电视；
 - **播放历史**：列出文件名、更新时间与进度百分比，可继续播放、从头播放、删除单条或清空全部；
 - **电视助手**：一键安装 CastHub 官方电视接收端，也能安装 Aerial 极简桌面（可一键还原）与红果短剧 TV、TVBox 等普通电视应用（见下文）；
-- **媒体库**：浏览 `MEDIA_DIR` 下的视频文件，显示文件名、类型与大小；有播放历史的文件默认从上次位置继续，并提供「从头」入口；
+- **媒体库**：浏览 `MEDIA_DIR` 下的视频文件，显示文件名、类型与大小；自动识别 S01E02、第 3 集、EP4、- 05 等常见命名并显示集数徽标，长文件名可切换「完整名称」换行查看；有播放历史的文件默认从上次位置继续，并提供「从头」入口；
 - **播放控制**：显示当前播放状态、进度条、暂停/继续和停止按钮。
 
 ## 播放历史与断点续播
@@ -129,6 +129,7 @@ CastHub 会按文件绝对路径记录播放位置，App（casthub）与 DLNA �
 
 - SQLite 模式：`data/casthub.db`
 - JSON 降级模式：`data/casthub-history.json`（仅当 better-sqlite3 无法安装/加载时）
+- 设备配对记录：`data/devices.json`（包含配对码，仅保存在本机，请勿分享）
 - `data/` 已加入 `.gitignore`，不与源码混在一起。
 
 ### 断点判定规则
@@ -301,7 +302,9 @@ tv-app/app/build/outputs/apk/release/app-release.apk
 1. 把已签名的 `CastHub-TV.apk` 复制到 U 盘（FAT32 即可）；`app-debug.apk` 仅用于本地调试，不要分发。
 2. U 盘插到电视 USB 口，用电视自带的「媒体中心 / 文件管理」找到 APK。
 3. 在电视上允许未知来源安装：设置 → 系统 → 安全 → 允许未知来源安装（不同 TCL 固件菜单名可能略有差异），然后安装。
-4. 打开「CastHub TV」应用，屏幕会显示本机 WebSocket 地址和 8 位配对码。
+4. 打开「CastHub TV」应用，屏幕会显示本机 WebSocket 地址和 8 位配对码；配对码保存在电视本地，重启应用或电视后保持不变。
+
+控制台的电视助手在安装前会读取 `ro.product.brand`（并结合 `ro.product.manufacturer` / `model`）判断品牌；检测到 TCL / 雷鸟时会自动跳过 `adb install`，直接显示上面的 U 盘安装步骤。没有 U 盘时，面板会提供「没有 U 盘？用多屏互动推送」按钮，通过 TCL 自带的「多屏互动」把 APK 推到电视安装；电视会弹出确认框，请用遥控器选择「同意」。该方式要求电视启用 `com.tcl.MultiScreenInteraction_TV` 多屏互动服务，走 TCP 6553 控制协议，并借助 `adb reverse` 让电视访问本机临时 APK 服务。
 
 ## 使用流程
 
@@ -311,6 +314,8 @@ tv-app/app/build/outputs/apk/release/app-release.apk
 4. 在控制台「设备」区域填入地址和配对码，点「添加」；设备显示「在线」后进入下一步。
 5. 在「媒体库」选择视频，点「投屏」；在「播放控制」拖动进度条可 seek，暂停/继续和停止即时生效。
 6. 遥控器操作：确认键播放/暂停，左右键 ±10 秒，返回键停止并回配对屏。
+
+首次配对成功后，PC 端会把地址和配对码保存到 `data/devices.json`，电视端也会保留同一个配对码；之后重启 CastHub 桌面端或电视端 App，会自动恢复连接，不需要重新输入。只有手动点击电视端「重新生成配对码（需重新配对）」或清除电视应用数据后，才需要重新配对。
 
 ## 真机 / 模拟器验证清单
 
@@ -357,7 +362,7 @@ Samsung 场景还会在 `/media` 的 GET/HEAD 响应加 `CaptionInfo.sec: <完�
 
 控制台 DLNA 选项提供三种模式（默认 `auto`，仅 DLNA 设备使用）：
 
-- **自动（电视优先，`auto`）**：先探测视频内嵌字幕。存在任意内嵌字幕轨时，媒体 URL 带 `subtitles=0` 并让电视直接读取内嵌字幕，不再发外挂字幕，避免电视内嵌字幕和服务器外挂字幕叠成两层；没有内嵌字幕轨时才回退到同目录外挂字幕。若 ffprobe 不可用，中枢会先回退到同目录外挂字幕；没有外挂字幕时才提示「无法检测内嵌字幕，请安装 ffmpeg/ffprobe，或改用服务器字幕模式」，视频仍可播放。
+- **自动（电视优先，`auto`）**：先探测视频内嵌字幕。存在电视通常可读的内嵌字幕轨（如 MP4 `mov_text` / SRT）时，媒体 URL 带 `subtitles=0` 并让电视直接读取内嵌字幕，不再发外挂字幕，避免电视内嵌字幕和服务器外挂字幕叠成两层；检测到 MKV 内嵌 `ASS`/`SSA` 时，自动改用服务器字幕（抽取 UTF-8 SRT 并生成去字幕副本），因为不少电视的 DLNA 播放器会忽略这两种格式；服务器字幕失败时回退为电视直接渲染并提示。没有内嵌字幕轨时才回退到同目录外挂字幕。若 ffprobe 不可用，中枢会先回退到同目录外挂字幕；没有外挂字幕时才提示「无法检测内嵌字幕，请安装 ffmpeg/ffprobe，或改用服务器字幕模式」，视频仍可播放。控制台会记住上次选择的字幕模式。
 - **服务器字幕（`server`）**：中枢用 ffprobe 选择一条文本内嵌字幕（优先 default 非 forced、语言偏好、其他非 forced，最后 forced），用 ffmpeg 抽取 UTF-8 SRT，并生成仅含视频/音频、不重编码的去字幕副本；媒体 URL 指向副本，字幕 URL 指向 SRT。首次抽取或生成副本会等待，之后复用缓存。图片字幕（PGS/VobSub 等）不支持服务器模式，会明确报错且不投屏；无内嵌字幕轨时回退外挂字幕。服务器模式需要 ffmpeg 与 ffprobe，缺失时明确报错，不会降级为外挂。
 - **关闭（`off`）**：不发送任何字幕，媒体 URL 带 `subtitles=0`。
 
@@ -373,7 +378,7 @@ Samsung 场景还会在 `/media` 的 GET/HEAD 响应加 `CaptionInfo.sec: <完�
 
 ### 设备如何出现
 
-中枢启动时以及之后每 60 秒通过 SSDP M-SEARCH 自动发现同网段的 DLNA 渲染器，通常几秒内出现在控制台设备列表中，并带有「DLNA」徽章。也可以点设备面板的「刷新设备」立即重扫。DLNA 设备无需配对码，且不支持手动添加/移除。
+中枢启动时以及之后每 60 秒通过 SSDP M-SEARCH 自动发现同网段的 DLNA 渲染器，通常几秒内出现在控制台设备列表中，并带有「DLNA」徽章。也可以点设备面板的「刷新设备」立即重扫，并让卡在离线状态的电视端 App 立即重连；离线 App 卡片上也会显示「重连」按钮。DLNA 设备无需配对码，且不支持手动添加/移除。
 
 ### 发现失败 / AP 隔离时使用 DLNA_SEED
 
@@ -390,7 +395,20 @@ npm start
 
 ## TV 应用与 ADB 安装
 
-CastHub PC 中枢支持通过 ADB 自动探测电视的 Android 版本（`ro.build.version.sdk`）与芯片架构（`ro.product.cpu.abilist` / `abi`），自动匹配最合适的安装包并完成校验与推送安装。
+CastHub PC 中枢支持通过 ADB 自动探测电视的 Android 版本（`ro.build.version.sdk`）与芯片架构（`ro.product.cpu.abilist` / `abi`），自动匹配最合适的安装包并完成校验与推送安装。安装前还会读取 `ro.product.brand` 判断品牌：TCL / 雷鸟等会拦截 ADB 安装的固件不会执行 `adb install`，而是直接展示 U 盘安装步骤，并提供「多屏互动推送」兜底；其他品牌仍走 ADB，并在面板上提示该品牌的额外设置。
+
+### 品牌安装方式
+
+| 品牌 | 面板行为 | 说明 |
+| :--- | :--- | :--- |
+| **TCL / 雷鸟** | 跳过 ADB，优先 U 盘；没有 U 盘可多屏互动推送 | TCL 固件会拒绝所有 `adb install` / `pm install`，报 `INSTALL_FAILED_VERIFICATION_FAILURE`；这不是 APK 损坏或签名问题。没有 U 盘时，面板的「多屏互动推送」会通过系统 `com.tcl.MultiScreenInteraction_TV` 服务推送 APK，需在电视弹窗中用遥控器同意。Aerial 标准版因声明 MAIN+HOME 还会被 LauncherStrategy 拦截，请改用官方 guard 版 APK。 |
+| **创维 / 酷开** | 继续 ADB，提示临时关闭校验 | 部分固件报 `INSTALL_FAILED_USER_RESTRICTED`：先 `adb shell settings get global verifier_verify_adb_installs` 记录原值，再 `settings put ... 0` 后重装，装完恢复原值（原值为 null 时用 `settings delete`）。 |
+| **小米 / Redmi** | 继续 ADB，提示系统开关 | 设置 → 账号与安全 中打开「ADB 调试」和「安装未知来源的应用」。 |
+| **海信** | 继续 ADB；VIDAA 提示改用 DLNA | Android TV 系统可直接安装；VIDAA 不是 Android，无法安装 Android APK。 |
+| **OPPO** | 继续 ADB；报权限错误时提示文件管理器安装 | 若报 `INSTALL_FAILED_DUPLICATE_PERMISSION`，改用电视文件管理器安装 APK。 |
+| **索尼** | 继续 ADB | 标准 Android TV，按通用步骤安装。 |
+| **三星 / LG / 华为** | 提示无法安装 Android APK | Tizen / webOS / 鸿蒙不是 Android 系统，请改用 DLNA 投屏。 |
+| **其他品牌** | 继续 ADB | 若安装失败返回 `INSTALL_FAILED_VERIFICATION_FAILURE`，面板会补一份 U 盘安装指引。 |
 
 ### CastHub TV（官方电视接收端）
 
@@ -418,7 +436,7 @@ CastHub TV 是本项目自己的 Android TV 客户端，随 CastHub Releases 一
 在控制台左侧「电视助手」面板里先选应用，再选目标电视（IP 从设备列表自动解析，不需要手输），点「一键安装桌面」/「安装 CastHub TV」/「安装 红果短剧 TV」/「安装 TVBox」。安装过程会依次显示下载进度与每一步 adb 命令的执行结果；失败时会给出中文原因（未授权、电视禁止安装、存储不足、签名冲突、连不上 5555 等）。
 
 - **Aerial**：装完后按电视 Home 键，选择 Aerial 作为默认桌面即可。Aerial 的安装会额外执行官方推荐的可选步骤（定位/WRITE_SECURE_SETTINGS 授权、7 条 appops、通知监听、启动、预编译），验收三条：默认 HOME、无障碍守护服务、前台窗口。
-- **CastHub TV**：官方电视接收端，只执行必需步骤（下载 → `adb connect` → `get-state` → `install -r`）加启动与预编译两条可选步骤，不申请桌面/无障碍相关权限。安装包由本项目 Releases 提供并强制校验 SHA-256；装完在电视的应用列表里打开即可。
+- **CastHub TV**：官方电视接收端，只执行必需步骤（下载 → `adb connect` → `get-state` → `install -r`）加启动与预编译两条可选步骤，不申请桌面/无障碍相关权限。安装包由本项目 Releases 提供并强制校验 SHA-256；装完在电视的应用列表里打开即可。检测到 TCL / 雷鸟时不会执行 `install -r`，面板直接给出 U 盘步骤；没有 U 盘时可改走「多屏互动推送」。
 - **红果短剧 TV / TVBox**：只执行必需步骤（下载 → `adb connect` → `get-state` → `install -r`）加两条可选（启动主界面、预编译），不申请桌面/无障碍相关权限，验收只看包是否装上、前台是否切到该应用。装完在电视的应用列表里打开即可，不需要也不要选它当默认桌面。TVBox 的六个变体共用一个包名，安装前会多跑一条可选的「卸载同包名旧版本」，避免签名冲突导致安装失败。
 
 「还原原桌面」只对 Aerial 显示，执行通用还原步骤（关闭守护广播、撤销权限、清理 appops、移出无障碍服务、释放 HOME role、卸载）。海信、TCL、小米等品牌还有厂商定制项，面板里的「复制官方还原命令」会给出 Aerial 官方 `restore.sh` 命令，在 macOS/Linux 终端执行。CastHub TV、红果、TVBox 这类普通应用的按钮是「卸载 <应用名>」，只做 `am force-stop` + `adb uninstall`，不碰桌面角色与无障碍设置。
@@ -565,6 +583,7 @@ npm install
 npm run build        # TypeScript 类型检查 + 编译到 dist/
 npm run typecheck    # 仅类型检查
 npm run e2e          # fake-tv + 中枢，完整 App 投屏流程
+npm run e2e-device-persistence # 设备配对持久化：重启后自动恢复并重连
 node scripts/e2e-history.mjs # 播放历史 + 重启后续播流程
 node scripts/e2e-dlna.mjs   # fake-dlna + 中枢，DLNA 降级流程
 node --import tsx scripts/e2e-subtitles.mjs # 多格式字幕解析 + /api/subtitle + /media
@@ -593,7 +612,7 @@ curl -H "x-casthub-token: $TOKEN" http://127.0.0.1:9420/api/files
 curl -H "x-casthub-token: $TOKEN" -r 0-1023 http://127.0.0.1:9420/media/test.mp4
 ```
 
-CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执行 `npm ci`、类型检查、构建、生产与开发依赖审计（`npm audit --audit-level=high`）和十一条 e2e（App 投屏、DLNA、播放历史、字幕、内嵌字幕、播放队列、电视助手、TV release、TV catalog、TV network、安全），并构建 Android debug APK；发布由 `.github/workflows/release.yml` 使用签名材料产出带 `checksums.txt` 的 Release。
+CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执行 `npm ci`、类型检查、构建、生产与开发依赖审计（`npm audit --audit-level=high`）和十二条 e2e（App 投屏、设备配对持久化、DLNA、播放历史、字幕、内嵌字幕、播放队列、电视助手、TV release、TV catalog、TV network、安全），并构建 Android debug APK；发布由 `.github/workflows/release.yml` 使用签名材料产出带 `checksums.txt` 的 Release。
 
 ## 常见问题
 
@@ -605,8 +624,8 @@ CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执
 
 ## 已知边界
 
-- 无转码、无多用户；设备列表与当前播放状态存内存，中枢重启后设备列表清空；播放历史持久化在本地 `data/`（SQLite，安装失败时 JSON 降级）。
-- 主线不做 SSDP/mDNS/二维码/屏幕镜像，配对靠手输地址 + 8 位码；DLNA 兼容模式作为降级路径。
+- 无转码、无多用户；当前播放状态存内存；设备配对记录持久化在本地 `data/devices.json`，中枢重启后自动恢复并重连；播放历史同样持久化在本地 `data/`（SQLite，安装失败时 JSON 降级）。
+- 主线不做 SSDP/mDNS/二维码/屏幕镜像，首次配对靠手输地址 + 8 位码，之后自动重连；DLNA 兼容模式作为降级路径。
 - DTS 等电视不支持的音轨只能换片源，本项目不转码。
 - 本项目面向家庭局域网，不建议直接暴露到公网。控制面使用控制台令牌鉴权，媒体流使用 HMAC 签名 URL；信任边界与安全验收要求见 [SECURITY.md](SECURITY.md)。第三方 TV 应用下载的 SHA-256 强校验、镜像域名限制与 GitHub Token 凭据隔离统一见 [下载安全与容错边界](#下载安全与容错边界)。
 

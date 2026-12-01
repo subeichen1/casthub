@@ -169,6 +169,9 @@ async function main() {
     if (mode === "user-restricted") {
       out("Performing Streamed Install\nFailure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]", 1);
     }
+    if (mode === "verification-failure") {
+      out("Performing Streamed Install\nFailure [INSTALL_FAILED_VERIFICATION_FAILURE]", 1);
+    }
     const pkg = packageForApk(apk);
     const version = env("FAKE_ADB_INSTALL_VERSION", "1.0.0");
     state.packages[pkg] = { version, versionCode: 1 };

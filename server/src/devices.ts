@@ -1,5 +1,7 @@
 // 设备管理与「中枢→电视」WS 客户端（断线指数退避重连，上限 30s）
 import { pbkdf2Sync, randomBytes } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import WebSocket, { type RawData } from "ws";
 import type { DeviceView, TvState, TvStatusPayload } from "./types";
 
@@ -11,6 +13,7 @@ const OFFLINE_AFTER_MS = 50000;
 const MAX_TV_MESSAGE_BYTES = 256 * 1024;
 const MAX_ADDRESS_LENGTH = 2048;
 const MAX_DEVICE_NAME_LENGTH = 64;
+const MAX_DEVICE_STORE_BYTES = 512 * 1024;
 export const PROTOCOL_VERSION = 1;
 
 function rawDataLength(data: RawData): number {
@@ -72,11 +75,24 @@ function toView(device: Device): DeviceView {
   };
 }
 
+interface PersistedDevice {
+  id?: unknown;
+  address?: unknown;
+  token?: unknown;
+  deviceName?: unknown;
+}
+
 export type ControlAction = "pause" | "resume" | "stop" | "seek";
 
 export class DeviceManager {
   private devices = new Map<string, Device>();
   private clientId = "casthub-" + randomBytes(4).toString("hex");
+  private readonly storeFile: string | null;
+
+  constructor(storeFile?: string) {
+    this.storeFile = storeFile ?? null;
+    this.loadPersistedDevices();
+  }
 
   onDevicesChanged: (() => void) | null = null;
   onTvStatus: ((deviceId: string, status: TvStatusPayload) => void) | null = null;
@@ -84,6 +100,13 @@ export class DeviceManager {
 
   list(): DeviceView[] {
     return Array.from(this.devices.values()).map(toView);
+  }
+
+  /** 恢复持久化设备后启动连接；由启动流程在控制台 WS 回调注册完成后调用。 */
+  start(): void {
+    for (const device of this.devices.values()) {
+      if (!device.removed) this.connect(device);
+    }
   }
 
   has(id: string): boolean {
@@ -111,6 +134,7 @@ export class DeviceManager {
         existing.ws = null;
         this.clearHeartbeat(existing);
       }
+      this.savePersistedDevices();
       this.connect(existing);
       this.emitDevices();
       return toView(existing);
@@ -135,6 +159,7 @@ export class DeviceManager {
       lastSeenAt: 0
     };
     this.devices.set(device.id, device);
+    this.savePersistedDevices();
     this.connect(device);
     this.emitDevices();
     return toView(device);
@@ -144,24 +169,36 @@ export class DeviceManager {
     const device = this.devices.get(id);
     if (!device) return false;
     device.removed = true;
-    if (device.reconnectTimer) {
-      clearTimeout(device.reconnectTimer);
-      device.reconnectTimer = null;
-    }
-    this.clearHeartbeat(device);
-    this.clearHelloTimer(device);
-    if (device.ws) {
-      device.ws.removeAllListeners();
-      try {
-        device.ws.close(1000, "removed");
-      } catch {
-        // ignore
-      }
-      device.ws = null;
-    }
+    // 复用 resetConnection：CONNECTING 状态的 WebSocket 直接 close 会异步触发 error，
+    // 没有 error 监听时会导致中枢进程崩溃；resetConnection 会先挂空监听再 terminate。
+    this.resetConnection(device);
     this.devices.delete(id);
+    this.savePersistedDevices();
     this.emitDevices();
     return true;
+  }
+
+  /** 立即重连指定离线设备；用于电视端已打开但连接卡住、一直显示离线的情况。 */
+  reconnect(id: string): boolean {
+    const device = this.devices.get(id);
+    if (!device || device.removed || device.online) return false;
+    this.resetConnection(device);
+    this.connect(device);
+    this.emitDevices();
+    return true;
+  }
+
+  /** 立即重连所有离线设备，返回发起重连的设备数量。 */
+  reconnectOffline(): number {
+    let count = 0;
+    for (const device of this.devices.values()) {
+      if (device.online || device.removed) continue;
+      this.resetConnection(device);
+      this.connect(device);
+      count += 1;
+    }
+    if (count > 0) this.emitDevices();
+    return count;
   }
 
   sendPlay(id: string, url: string, title: string, mimeType: string): boolean {
@@ -179,15 +216,7 @@ export class DeviceManager {
   dispose(): void {
     for (const device of this.devices.values()) {
       device.removed = true;
-      if (device.reconnectTimer) clearTimeout(device.reconnectTimer);
-      this.clearHeartbeat(device);
-      this.clearHelloTimer(device);
-      device.ws?.removeAllListeners();
-      try {
-        device.ws?.close(1000, "server shutdown");
-      } catch {
-        // ignore
-      }
+      this.resetConnection(device);
     }
     this.devices.clear();
   }
@@ -215,6 +244,35 @@ export class DeviceManager {
       clearTimeout(device.helloTimer);
       device.helloTimer = null;
     }
+  }
+
+  private resetConnection(device: Device): void {
+    if (device.reconnectTimer) {
+      clearTimeout(device.reconnectTimer);
+      device.reconnectTimer = null;
+    }
+    this.clearHeartbeat(device);
+    this.clearHelloTimer(device);
+    if (device.ws) {
+      const ws = device.ws;
+      device.ws = null;
+      ws.removeAllListeners("open");
+      ws.removeAllListeners("message");
+      ws.removeAllListeners("pong");
+      ws.removeAllListeners("close");
+      ws.removeAllListeners("error");
+      // 终结 CONNECTING 状态的 socket 会异步触发 error；保留一个空监听避免未处理异常。
+      ws.on("error", () => {});
+      try {
+        ws.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    device.online = false;
+    device.authenticated = false;
+    device.fatalTokenError = false;
+    device.reconnectDelay = INITIAL_RECONNECT_MS;
   }
 
   private sendLegacyHello(device: Device): void {
@@ -365,7 +423,11 @@ export class DeviceManager {
         }
       }
       if (typeof msg.deviceName === "string" && msg.deviceName.trim()) {
-        device.deviceName = sanitizeDeviceName(msg.deviceName);
+        const deviceName = sanitizeDeviceName(msg.deviceName);
+        if (deviceName !== device.deviceName) {
+          device.deviceName = deviceName;
+          this.savePersistedDevices();
+        }
       }
       if (msg.ok === true) {
         device.authenticated = true;
@@ -400,6 +462,110 @@ export class DeviceManager {
 
     if (msg.type === "error") {
       this.onDeviceError?.(device.id, `${String(msg.code ?? "error")}: ${String(msg.message ?? "")}`);
+    }
+  }
+
+  /** 读取 data/devices.json 中的配对记录；文件缺失或局部损坏时保留可用条目。 */
+  private loadPersistedDevices(): void {
+    if (!this.storeFile) return;
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.storeFile, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.error(`[devices] 读取配对记录失败 ${this.storeFile}: ${(error as Error).message}`);
+      }
+      return;
+    }
+    if (raw.length > MAX_DEVICE_STORE_BYTES) {
+      console.error(`[devices] 配对记录过大，已忽略: ${this.storeFile}`);
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      console.error(`[devices] 配对记录不是合法 JSON，已忽略: ${(error as Error).message}`);
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    const list = (parsed as { devices?: unknown }).devices;
+    if (!Array.isArray(list)) return;
+
+    let skipped = 0;
+    for (const item of list) {
+      if (this.devices.size >= MAX_DEVICES) {
+        skipped += 1;
+        continue;
+      }
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        skipped += 1;
+        continue;
+      }
+      const record = item as PersistedDevice;
+      const addressInput = typeof record.address === "string" ? record.address : "";
+      const token = typeof record.token === "string" ? record.token : "";
+      let address: string;
+      try {
+        address = normalizeAddress(addressInput);
+      } catch {
+        skipped += 1;
+        continue;
+      }
+      if (!/^\d{6,8}$/.test(token)) {
+        skipped += 1;
+        continue;
+      }
+      if (Array.from(this.devices.values()).some((device) => device.address === address)) {
+        skipped += 1;
+        continue;
+      }
+      const rawId = typeof record.id === "string" ? record.id : "";
+      const id = /^[0-9a-f]{8}$/.test(rawId) && !this.devices.has(rawId) ? rawId : randomBytes(4).toString("hex");
+      this.devices.set(id, {
+        id,
+        address,
+        token,
+        deviceName: typeof record.deviceName === "string" ? sanitizeDeviceName(record.deviceName) : "电视",
+        online: false,
+        authenticated: false,
+        removed: false,
+        fatalTokenError: false,
+        ws: null,
+        reconnectTimer: null,
+        heartbeatTimer: null,
+        helloTimer: null,
+        reconnectDelay: INITIAL_RECONNECT_MS,
+        lastSeenAt: 0
+      });
+    }
+    if (skipped > 0) console.warn(`[devices] 已跳过 ${skipped} 条无效配对记录`);
+  }
+
+  /** 原子写入配对记录，避免进程退出时留下半截 JSON。 */
+  private savePersistedDevices(): void {
+    if (!this.storeFile) return;
+    const payload = {
+      version: 1,
+      devices: Array.from(this.devices.values()).map((device) => ({
+        id: device.id,
+        address: device.address,
+        token: device.token,
+        deviceName: device.deviceName
+      }))
+    };
+    const tempFile = this.storeFile + ".tmp";
+    try {
+      fs.mkdirSync(path.dirname(this.storeFile), { recursive: true });
+      fs.writeFileSync(tempFile, JSON.stringify(payload, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+      fs.renameSync(tempFile, this.storeFile);
+    } catch (error) {
+      console.error(`[devices] 保存配对记录失败 ${this.storeFile}: ${(error as Error).message}`);
+      try {
+        fs.rmSync(tempFile, { force: true });
+      } catch {
+        // ignore
+      }
     }
   }
 

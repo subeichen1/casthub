@@ -13,8 +13,10 @@ const HTTP_PORT = Number(process.env.E2E_PORT ?? 9420);
 const TV_PORT = Number(process.env.E2E_TV_PORT ?? 9417);
 const OVERRIDE_PORT = HTTP_PORT + 1;
 const OVERRIDE_TV_PORT = TV_PORT + 1;
+const REFRESH_TV_PORT = TV_PORT + 2;
 const TOKEN = "246810";
 const OVERRIDE_TOKEN = "135790";
+const REFRESH_TOKEN = "112233";
 const CONSOLE_TOKEN = "e2e-console-token-2024";
 
 const children = [];
@@ -166,6 +168,18 @@ async function main() {
     env: { ...process.env, FAKE_TV_PORT: String(TV_PORT), FAKE_TV_TOKEN: TOKEN, FAKE_TV_NAME: "Fake TV" }
   });
   await fakeTv.waitFor(/LISTENING/, 10000, "fake-tv 监听");
+  const fakeTvRefresh = startProcess("fake-tv-refresh", ["scripts/fake-tv.mjs"], {
+    cwd: SERVER_DIR,
+    env: {
+      ...process.env,
+      FAKE_TV_PORT: String(REFRESH_TV_PORT),
+      FAKE_TV_TOKEN: REFRESH_TOKEN,
+      FAKE_TV_NAME: "Stalled TV",
+      FAKE_TV_SKIP_PROBE: "1",
+      FAKE_TV_STALL_CONNECTIONS: "1"
+    }
+  });
+  await fakeTvRefresh.waitFor(/LISTENING/, 10000, "fake-tv-refresh 监听");
 
   console.log("[2/10] 启动中枢 ...");
   const server = startProcess("server", ["--import", "tsx", "src/index.ts"], {
@@ -189,6 +203,30 @@ async function main() {
   );
   const device = onlineMsg.list.find((d) => d.online === true);
   assert(!!device, `设备上线: ${device.address}`);
+
+  // 模拟电视端已打开、但 WS 连接卡死：首个连接不响应 hello，设备一直离线。
+  const stalledAddress = `ws://127.0.0.1:${REFRESH_TV_PORT}`;
+  consoleClient.send({ type: "addDevice", address: stalledAddress, token: REFRESH_TOKEN });
+  const stalledMsg = await consoleClient.waitFor(
+    (m) => m.type === "devices" && m.list.some((d) => d.address === stalledAddress && d.online === false),
+    5000,
+    "devices(离线卡死)"
+  );
+  assert(!!stalledMsg, "卡死连接显示离线");
+  await fakeTvRefresh.waitFor(/STALL_CONNECTION 1/, 5000, "fake-tv-refresh 首个连接已卡住");
+  consoleClient.send({ type: "refreshDevices" });
+  const refreshedAck = await consoleClient.waitFor(
+    (m) => m.type === "devicesRefreshed" && Number(m.reconnecting) >= 1,
+    5000,
+    "devicesRefreshed"
+  );
+  assert(refreshedAck.reconnecting >= 1, "刷新设备会发起离线电视重连");
+  const stalledOnline = await consoleClient.waitFor(
+    (m) => m.type === "devices" && m.list.some((d) => d.address === stalledAddress && d.online === true),
+    10000,
+    "devices(重连后在线)"
+  );
+  assert(!!stalledOnline, "刷新设备后卡死连接恢复在线");
 
   console.log("[5/10] 浏览文件 ...");
   const fileRes = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/files?path=`, { headers: { "x-casthub-token": CONSOLE_TOKEN } });
@@ -244,7 +282,7 @@ async function main() {
       MEDIA_DIR: mediaDir,
       PUBLIC_BASE_URL: "http://10.0.2.2:9420",
       CONSOLE_TOKEN,
-      DATA_DIR: dataDir
+      DATA_DIR: path.join(tempDir, "data-root-override")
     }
   });
   await overrideServer.waitFor(/CastHub 已启动/, 20000, "override 中枢启动");

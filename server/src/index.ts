@@ -230,8 +230,10 @@ export async function startServer(config: ServerConfig): Promise<ServerHandle> {
   app.addHook("onClose", async () => {
     await networkClient.close();
   });
-  const devices = new DeviceManager();
+  const deviceStoreFile = path.join(resolved.dataDir as string, "devices.json");
+  const devices = new DeviceManager(deviceStoreFile);
   const dlna = new DlnaService();
+  app.log.info(`设备配对记录: ${deviceStoreFile}`);
   const historyHandle = createHistoryStore(resolved.dataDir as string);
   const history = new HistoryRecorder(historyHandle.store);
   app.log.info(`播放历史存储: ${historyHandle.kind}  ${historyHandle.filePath}`);
@@ -285,6 +287,8 @@ export async function startServer(config: ServerConfig): Promise<ServerHandle> {
     tvDesktop,
     networkSettings
   });
+  // 回调已注册，恢复上次保存的设备并自动重连；电视端保持同一配对码即可无需重新配对。
+  devices.start();
 
   // 控制台静态页面（无构建步骤）
   app.get("/", async (_request, reply) => {

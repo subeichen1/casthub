@@ -401,17 +401,28 @@ async function main() {
 
   console.log("== 集成准备：fake DLNA 与媒体文件 ==");
   const autoEmbedded = path.join(mediaDir, "auto-embedded.mp4");
+  const autoAss = path.join(mediaDir, "auto-ass.mp4");
   const autoExternal = path.join(mediaDir, "auto-external.mp4");
   const autoUnavailable = path.join(mediaDir, "auto-unavailable.mp4");
   const serverEmbedded = path.join(mediaDir, "server-embedded.mp4");
   const serverBitmap = path.join(mediaDir, "server-bitmap.mp4");
   const serverExternal = path.join(mediaDir, "server-external.mp4");
   const offVideo = path.join(mediaDir, "off.mp4");
-  for (const filePath of [autoEmbedded, autoExternal, autoUnavailable, serverEmbedded, serverBitmap, serverExternal, offVideo]) {
+  for (const filePath of [autoEmbedded, autoAss, autoExternal, autoUnavailable, serverEmbedded, serverBitmap, serverExternal, offVideo]) {
     fs.writeFileSync(filePath, Buffer.alloc(8192, path.basename(filePath).length));
   }
   writeProbeSidecar(autoEmbedded, [textStream(2, "subrip", { tags: { language: "chi", title: "自动内嵌" }, disposition: { default: 1 } })]);
   fs.writeFileSync(path.join(mediaDir, "auto-embedded.srt"), "1\n00:00:01,000 --> 00:00:02,000\n不应发送的外挂\n", "utf8");
+  writeProbeSidecar(autoAss, [
+    { index: 0, codec_type: "video", codec_name: "h264" },
+    textStream(2, "ass", { tags: { language: "chi", title: "ASS 自动转服务器" }, disposition: { default: 1 } })
+  ]);
+  fs.writeFileSync(
+    autoAss + ".embedded.srt",
+    '1\n00:00:01,000 --> 00:00:03,000\n<font color="#FFFFFF">{\\an8}内嵌字幕测试</font>\n',
+    "utf8"
+  );
+  fs.writeFileSync(path.join(mediaDir, "auto-ass.srt"), "1\n00:00:01,000 --> 00:00:02,000\n不应优先使用的外挂\n", "utf8");
   writeProbeSidecar(autoExternal, []);
   fs.writeFileSync(path.join(mediaDir, "auto-external.srt"), "1\n00:00:01,000 --> 00:00:02,000\n自动外挂\n", "utf8");
   fs.writeFileSync(autoUnavailable + ".ffprobe-fail", "1");
@@ -467,6 +478,23 @@ async function main() {
   const autoProbeLine = await fake.waitFor(/^MEDIA_PROBE 206 /, 5000, "auto 内嵌媒体探测");
   assert(autoProbeLine.includes("subtitles=0"), "auto 内嵌媒体 URL 带 subtitles=0");
   assert(!fake.lines.some((line) => line.startsWith("SUBTITLE_GET")), "auto 内嵌未请求外挂字幕");
+
+  console.log("== 集成 1b：auto 内嵌 ASS → 自动改用服务器字幕 ==");
+  await castAndWait(client, fake, device, "auto-ass.mp4", { subtitleMode: "auto" }, "auto ASS");
+  const autoAssCount = await fake.waitFor(/^SUBTITLE_URL_COUNT /, 5000, "auto ASS 字幕数量");
+  assertCount(autoAssCount, 1, "auto ASS");
+  const autoAssDidlLine = await fake.waitFor(/^DIDL_RECEIVED /, 5000, "auto ASS DIDL");
+  const autoAssDidl = autoAssDidlLine.replace(/^DIDL_RECEIVED /, "");
+  assert(autoAssDidl.includes("/api/embedded-subtitle?"), "auto ASS 字幕 URL 指向 /api/embedded-subtitle");
+  assert(didlResUrl(autoAssDidl).includes("/api/embedded-media?"), "auto ASS 媒体 URL 指向 /api/embedded-media");
+  const autoAssProbeLine = await fake.waitFor(/^MEDIA_PROBE 206 /, 5000, "auto ASS 媒体探测");
+  assert(autoAssProbeLine.includes("/api/embedded-media?"), "auto ASS 探测的是去字幕副本");
+  const autoAssGet = await fake.waitFor(/^SUBTITLE_GET \[0\] 200 /, 5000, "auto ASS 字幕 GET 200");
+  assert(autoAssGet.includes("application/x-subrip"), "auto ASS 字幕 Content-Type 正确");
+  const autoAssText = await fake.waitFor(/^SUBTITLE_TEXT \[0\] /, 5000, "auto ASS 字幕文本");
+  assert(autoAssText.includes("内嵌字幕测试"), "auto ASS 使用抽取后的服务器字幕");
+  assert(!autoAssText.includes("<font"), "auto ASS 字幕已清理 HTML 标签");
+  assert(!autoAssText.includes("{\\an8}"), "auto ASS 字幕已清理 ASS 标签");
 
   console.log("== 集成 2：auto 无内嵌轨 → 外挂一条 ==");
   await castAndWait(client, fake, device, "auto-external.mp4", { subtitleMode: "auto" }, "auto 外挂");

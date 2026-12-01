@@ -5,7 +5,7 @@ import type { Dirent } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { TextDecoder } from "node:util";
-import { DEFAULT_PREFERRED_LANGUAGES } from "./subtitles";
+import { DEFAULT_PREFERRED_LANGUAGES, subtitleToSrt } from "./subtitles";
 
 export type EmbeddedSubtitleKind = "text" | "bitmap" | "unknown";
 
@@ -443,6 +443,22 @@ function cleanupPart(partPath: string): void {
   void fsp.unlink(partPath).catch(() => undefined);
 }
 
+/** ffmpeg 把 ASS 转成 SRT 时会保留 <font> 与 {\an8} 等样式标记，电视字幕渲染器通常不认，清洗成纯文本。 */
+function sanitizeExtractedSrt(input: string): string {
+  const plain = input
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]*>/g, "")
+    .replace(/\{[^}]*\}/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&apos;/gi, "'");
+  // 再解析一次：清掉标签后变成空白的字幕块会被丢弃，时间轴保持原样。
+  return subtitleToSrt(plain, "srt");
+}
+
 /** 抽取单条文本字幕为 UTF-8 SRT，使用临时文件 + 原子重命名。 */
 export async function extractEmbeddedSubtitleToSrt(
   videoPath: string,
@@ -453,7 +469,7 @@ export async function extractEmbeddedSubtitleToSrt(
     throw new Error("字幕流 " + track.streamIndex + " 不是文本字幕，无法抽取");
   }
   const cacheDir = await ensureCacheDir(options.cacheDir);
-  const identity = await resolveVideoIdentity(videoPath, "subtitle", track);
+  const identity = await resolveVideoIdentity(videoPath, "subtitle-v2", track);
   const outputName = hashText(identity.key) + ".srt";
   const outputPath = path.join(cacheDir, outputName);
   if (await existingOutput(outputPath)) {
@@ -503,8 +519,9 @@ export async function extractEmbeddedSubtitleToSrt(
       } catch {
         throw new Error("ffmpeg 生成的字幕不是有效 UTF-8");
       }
-      if (!text.trim()) throw new Error("ffmpeg 生成的字幕为空");
-      await fsp.writeFile(partPath, text.replace(/^\uFEFF/, ""), "utf8");
+      const cleaned = sanitizeExtractedSrt(text.replace(/^\uFEFF/, ""));
+      if (!cleaned.trim()) throw new Error("ffmpeg 生成的字幕为空");
+      await fsp.writeFile(partPath, cleaned, "utf8");
       await fsp.rename(partPath, outputPath).catch(async (error) => {
         if (await existingOutput(outputPath)) return;
         throw error;

@@ -9,6 +9,8 @@ const PORT = Number(process.env.FAKE_TV_PORT ?? process.argv[2] ?? 9417);
 const TOKEN = process.env.FAKE_TV_TOKEN ?? process.argv[3] ?? "123456";
 const NAME = process.env.FAKE_TV_NAME ?? "Fake TV";
 const SKIP_PROBE = process.env.FAKE_TV_SKIP_PROBE === "1";
+// 前 N 个连接只接受 TCP/WS 握手、不响应任何消息，用于复现“电视已打开但连接卡死、控制台一直离线”。
+const STALL_CONNECTIONS = Math.max(0, Number(process.env.FAKE_TV_STALL_CONNECTIONS ?? 0) || 0);
 
 function log(...args) {
   console.log("[fake-tv]", ...args);
@@ -16,6 +18,7 @@ function log(...args) {
 
 let client = null;
 let authenticated = false;
+let connectionCount = 0;
 let state = "idle";
 let positionMs = 0;
 let durationMs = 0;
@@ -123,11 +126,15 @@ wss.on("listening", () => {
 });
 
 wss.on("connection", (ws, req) => {
-  log("CONNECTED", req.socket.remoteAddress ?? "");
+  connectionCount += 1;
+  const stalled = connectionCount <= STALL_CONNECTIONS;
+  log("CONNECTED", req.socket.remoteAddress ?? "", stalled ? "STALLED" : "");
+  if (stalled) log("STALL_CONNECTION", connectionCount);
   client = ws;
   authenticated = false;
 
   ws.on("message", async (data) => {
+    if (stalled) return;
     let msg;
     try {
       msg = JSON.parse(data.toString());

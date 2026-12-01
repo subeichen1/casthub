@@ -86,6 +86,8 @@
     .device.active { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue) inset; }
     .device .addr { font-family: Consolas, monospace; font-size: 13px; word-break: break-all; }
     .device .meta { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; color: var(--muted); font-size: 12px; }
+    .device .meta .device-actions { display: flex; align-items: center; gap: 6px; }
+    .device .meta .device-actions button { padding: 4px 7px; font-size: 11px; }
     .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--red); margin-right: 5px; }
     .dot.online { background: var(--green); }
     .empty { color: var(--muted); font-size: 13px; padding: 12px 0; text-align: center; }
@@ -94,7 +96,7 @@
     .file-list { display: flex; flex-direction: column; gap: 6px; max-height: 520px; overflow: auto; }
     .file-row {
       display: grid;
-      grid-template-columns: 26px 1fr 90px 90px 116px;
+      grid-template-columns: 26px minmax(0, 1fr) 90px 90px 116px;
       align-items: center;
       gap: 8px;
       padding: 9px 10px;
@@ -104,8 +106,25 @@
       font-size: 13px;
     }
     .file-row:hover { border-color: var(--line); }
-    .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .file-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .file-episode {
+      flex: 0 0 auto;
+      min-width: 38px;
+      padding: 3px 7px;
+      border-radius: 999px;
+      border: 1px solid rgba(34, 211, 238, 0.38);
+      background: rgba(34, 211, 238, 0.12);
+      color: #67e8f9;
+      font-size: 11px;
+      font-weight: 600;
+      text-align: center;
+      white-space: nowrap;
+    }
+    .file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .file-row.dir .file-name { color: #93c5fd; cursor: pointer; }
+    .file-list.show-full-names .file-row { align-items: flex-start; }
+    .file-list.show-full-names .file-main { align-items: flex-start; }
+    .file-list.show-full-names .file-name { white-space: normal; overflow: visible; word-break: break-word; line-height: 1.45; }
     .file-size { color: var(--muted); text-align: right; font-size: 12px; }
     .file-mime { color: #64748b; font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
     .file-actions { display: flex; gap: 6px; justify-content: flex-end; }
@@ -189,6 +208,15 @@
     .tv-desktop-meta { color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: 8px; word-break: break-all; }
     .tv-desktop-meta code { font-family: Consolas, monospace; color: #cbd5e1; }
     .tv-desktop-meta code.update { color: var(--cyan); }
+    .tv-desktop-brand-tip { margin-top: 9px; padding: 8px 10px; border-left: 3px solid var(--cyan); border-radius: 0 8px 8px 0; background: rgba(34, 211, 238, 0.08); color: #a5f3fc; font-size: 12px; line-height: 1.55; }
+    .tv-desktop-brand-tip[hidden] { display: none; }
+    .tv-desktop-guide { margin-top: 10px; padding: 10px 12px; border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 9px; background: rgba(245, 158, 11, 0.08); color: #fde68a; font-size: 12px; line-height: 1.6; }
+    .tv-desktop-guide[hidden] { display: none; }
+    .tv-desktop-guide h3 { margin: 0 0 4px; font-size: 13px; color: #fbbf24; }
+    .tv-desktop-guide p { margin: 4px 0; }
+    .tv-desktop-guide ol, .tv-desktop-guide ul { margin: 6px 0 0 18px; padding: 0; }
+    .tv-desktop-guide li { margin: 3px 0; word-break: break-word; }
+    .tv-desktop-guide .notes { margin-top: 8px; color: #fcd34d; opacity: 0.92; }
     .tv-desktop-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
     .tv-desktop-actions button { flex: 1 1 0; min-width: 0; padding: 8px 10px; font-size: 12px; line-height: 1.35; white-space: normal; word-break: break-word; }
     .tv-desktop-progress { height: 6px; border-radius: 999px; background: #0d1728; margin-top: 10px; overflow: hidden; }
@@ -269,6 +297,21 @@
       .layout { grid-template-columns: 1fr; }
       .file-list { max-height: 420px; }
     }
+    @media (max-width: 720px) {
+      .file-row {
+        grid-template-columns: 22px minmax(0, 1fr) auto;
+        grid-template-areas:
+          "icon main actions"
+          ". size actions";
+        row-gap: 3px;
+        align-items: start;
+      }
+      .file-icon { grid-area: icon; }
+      .file-main { grid-area: main; }
+      .file-mime { display: none; }
+      .file-size { grid-area: size; text-align: left; font-size: 11px; }
+      .file-actions { grid-area: actions; align-self: center; }
+    }
   </style>
 </head>
 <body>
@@ -310,7 +353,7 @@
       <div id="deviceList" class="device-list">
         <div class="empty">尚未添加设备</div>
       </div>
-      <div class="hint">电视端 App 打开后会显示「ws://电视IP:9417」和 6-8 位配对码，填入上方即可。支持 DLNA 的电视会自动出现在列表中（DLNA 设备无需配对码，也不支持手动增删）。</div>
+      <div class="hint">电视端 App 打开后会显示「ws://电视IP:9417」和 6-8 位配对码，填入上方即可。配对信息会保存在电脑上，电视或电脑重启后自动重连。若电视端已打开却一直显示离线，可点右上角「刷新设备」或卡片上的「重连」。支持 DLNA 的电视会自动出现在列表中（DLNA 设备无需配对码，也不支持手动增删）。</div>
     </section>
 
     <section class="panel">
@@ -360,6 +403,9 @@
         </select>
       </div>
       <div id="tvDesktopMeta" class="tv-desktop-meta"></div>
+      <div id="tvDesktopBrandTip" class="tv-desktop-brand-tip" hidden></div>
+      <div id="tvDesktopGuide" class="tv-desktop-guide" hidden></div>
+      <button id="tvDesktopMultiscreenBtn" class="secondary small" style="margin-top:10px" hidden>没有 U 盘？用多屏互动推送</button>
       <div class="tv-desktop-actions">
         <button id="tvDesktopInstallBtn">一键安装桌面</button>
         <button id="tvDesktopUninstallBtn" class="secondary" disabled>还原原桌面</button>
@@ -391,7 +437,10 @@
     </div>
 
     <section class="panel">
-      <h2>媒体库</h2>
+      <div class="panel-head">
+        <h2>媒体库</h2>
+        <button id="toggleFileNamesBtn" class="secondary small" type="button" aria-pressed="false">完整名称</button>
+      </div>
       <div id="breadcrumb" class="breadcrumb"></div>
       <div id="fileList" class="file-list">
         <div class="empty">正在加载…</div>
@@ -420,12 +469,12 @@
       <div id="dlnaOptions" class="dlna-options" hidden>
         <label>字幕模式
           <select id="dlnaSubtitleMode">
-            <option value="auto" selected>自动（电视优先）</option>
+            <option value="auto" selected>自动（电视优先，ASS 转服务器）</option>
             <option value="server">服务器字幕（需 ffmpeg）</option>
             <option value="off">关闭</option>
           </select>
         </label>
-        <div class="hint">自动：电视可读内嵌字幕时直接显示，避免再发外挂造成双层。服务器模式首次需用 ffmpeg 抽取文本字幕并生成去字幕副本，可能等待；图片字幕（PGS/VobSub）不支持服务器模式，硬字幕无法检测。DLNA 字幕支持因厂商而异，不保证显示。</div>
+        <div class="hint">自动：电视可读的内嵌字幕（如 MP4 mov_text / SRT）直接显示，避免再发外挂造成双层；检测到 MKV 内嵌 ASS/SSA 时自动改用服务器字幕，首次需用 ffmpeg 抽取字幕并生成去字幕副本，可能等待。图片字幕（PGS/VobSub）不支持服务器模式，硬字幕无法检测。DLNA 字幕支持因厂商而异，不保证显示。</div>
       </div>
       <div class="hint">拖进度条松开后发送 seek；遥控器确认键也可播放/暂停，左右键 ±10 秒。</div>
     </section>

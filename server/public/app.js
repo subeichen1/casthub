@@ -11,6 +11,7 @@
     filesOffset: 0,
     filesTotal: 0,
     currentPath: "",
+    showFullFileNames: false,
     tvStatus: null,
     currentTitle: "",
     castingDeviceId: null,
@@ -30,6 +31,8 @@
     tvDesktopAutoQueried: false,
     tvDesktopAppId: null,
     tvDesktopVariantId: null,
+    tvDesktopResultGuide: null,
+    tvDesktopResultTip: null,
     networkSettings: null,
     networkSettingsBusy: false,
   };
@@ -74,6 +77,7 @@
     dlnaBanner: document.getElementById("dlnaBanner"),
     breadcrumb: document.getElementById("breadcrumb"),
     fileList: document.getElementById("fileList"),
+    toggleFileNamesBtn: document.getElementById("toggleFileNamesBtn"),
     playerTitle: document.getElementById("playerTitle"),
     stateBadge: document.getElementById("stateBadge"),
     seekSlider: document.getElementById("seekSlider"),
@@ -117,6 +121,9 @@
     tvDesktopFooterHint: document.getElementById("tvDesktopFooterHint"),
     tvDesktopDevice: document.getElementById("tvDesktopDevice"),
     tvDesktopMeta: document.getElementById("tvDesktopMeta"),
+    tvDesktopBrandTip: document.getElementById("tvDesktopBrandTip"),
+    tvDesktopGuide: document.getElementById("tvDesktopGuide"),
+    tvDesktopMultiscreenBtn: document.getElementById("tvDesktopMultiscreenBtn"),
     tvDesktopInstallBtn: document.getElementById("tvDesktopInstallBtn"),
     tvDesktopUninstallBtn: document.getElementById("tvDesktopUninstallBtn"),
     tvDesktopProgress: document.getElementById("tvDesktopProgress"),
@@ -131,6 +138,7 @@
   };
 
   let toastTimer = null;
+  let refreshDevicesTimer = null;
   function showToast(message, isError) {
     els.toast.textContent = message;
     els.toast.className = "show" + (isError ? " error" : "");
@@ -138,6 +146,19 @@
     toastTimer = setTimeout(function () {
       els.toast.className = "";
     }, 3200);
+  }
+
+  function finishDevicesRefresh(reconnecting) {
+    if (refreshDevicesTimer) {
+      clearTimeout(refreshDevicesTimer);
+      refreshDevicesTimer = null;
+    }
+    els.refreshDevicesBtn.disabled = false;
+    if (reconnecting > 0) {
+      showToast("已发起重连：" + reconnecting + " 台离线电视");
+    } else {
+      showToast("设备列表已刷新");
+    }
   }
 
   function showAuthGate(message) {
@@ -228,6 +249,10 @@
       if (state.files.length) renderFiles();
       return;
     }
+    if (msg.type === "devicesRefreshed") {
+      finishDevicesRefresh(Number(msg.reconnecting) || 0);
+      return;
+    }
     if (msg.type === "devices") {
       state.devices = Array.isArray(msg.list) ? msg.list : [];
       if (
@@ -292,6 +317,8 @@
       state.tvDesktopInstalled = {};
       state.tvDesktopInstalledPending = null;
       state.tvDesktopAutoQueried = false;
+      state.tvDesktopResultGuide = msg.installGuide || null;
+      state.tvDesktopResultTip = msg.brandTip || null;
       renderTvDesktopResult(msg);
       requestTvDesktopInfo(false);
       return;
@@ -529,6 +556,10 @@
       const removeButton = isDlna
         ? "<span>自动发现</span>"
         : '<button class="danger" data-remove="' + escapeHtml(device.id) + '">移除</button>';
+      const reconnectButton =
+        !isDlna && !device.online
+          ? '<button class="secondary" data-reconnect="' + escapeHtml(device.id) + '">重连</button>'
+          : "";
       row.innerHTML =
         '<div><span class="badge ' +
         (isDlna ? "dlna" : "app") +
@@ -546,10 +577,17 @@
         '"></span>' +
         (device.online ? "在线" : "离线") +
         "</span>" +
+        '<span class="device-actions">' +
+        reconnectButton +
         removeButton +
-        "</div>";
+        "</span></div>";
       row.addEventListener("click", function (event) {
-        if (event.target && event.target.getAttribute("data-remove")) return;
+        if (
+          event.target &&
+          (event.target.getAttribute("data-remove") || event.target.getAttribute("data-reconnect"))
+        ) {
+          return;
+        }
         state.selectedDeviceId = device.id;
         state.tvStatus = null;
         renderDevices();
@@ -564,6 +602,13 @@
       btn.addEventListener("click", function (event) {
         event.stopPropagation();
         send({ type: "removeDevice", id: btn.getAttribute("data-remove") });
+      });
+    });
+    Array.prototype.forEach.call(els.deviceList.querySelectorAll("[data-reconnect]"), function (btn) {
+      btn.addEventListener("click", function (event) {
+        event.stopPropagation();
+        showToast("正在重连电视…");
+        send({ type: "reconnectDevice", id: btn.getAttribute("data-reconnect") });
       });
     });
   }
@@ -734,6 +779,60 @@
     });
   }
 
+  function commonVideoNumber(value) {
+    return (
+      value === 480 ||
+      value === 576 ||
+      value === 720 ||
+      value === 1080 ||
+      value === 2160 ||
+      value === 4320 ||
+      (value >= 1900 && value <= 2099)
+    );
+  }
+
+  function extractEpisodeLabel(name) {
+    const text = String(name || "");
+    let match = text.match(/\bS(\d{1,2})[\s._-]*E(\d{1,4})\b/i);
+    if (match) {
+      return "S" + match[1].padStart(2, "0") + "E" + match[2].padStart(2, "0");
+    }
+    match = text.match(/(?:^|[^0-9])(\d{1,2})x(\d{1,4})(?![0-9])/i);
+    if (match) {
+      const season = Number(match[1]);
+      const episode = Number(match[2]);
+      if (season > 0 && season <= 99 && episode > 0 && episode <= 999) {
+        return "S" + String(season).padStart(2, "0") + "E" + String(episode).padStart(2, "0");
+      }
+    }
+    match = text.match(/第\s*(\d{1,4})\s*[集话話回]/);
+    if (match) return "第" + String(Number(match[1])) + "集";
+    match = text.match(/(?:^|[\s._\[(-])E(?:P)?\.?\s*(\d{1,4})(?=[\s.\]_)]|$)/i);
+    if (match && Number(match[1]) <= 999) return "EP" + String(Number(match[1]));
+    match = text.match(/(?:^|[\s._])-\s*(\d{1,4})(?:v\d)?(?=[\s._\[(]|$)/i);
+    if (match) {
+      const episode = Number(match[1]);
+      if (episode > 0 && episode <= 999 && !commonVideoNumber(episode)) return "E" + episode;
+    }
+    match = text.match(/(?:^|[\s._-])(\d{1,4})(?:v\d)?(?=\.[A-Za-z0-9]{2,4}$)/);
+    if (match) {
+      const episode = Number(match[1]);
+      if (episode > 0 && episode <= 999 && !commonVideoNumber(episode)) return "E" + episode;
+    }
+    const bracket = /[\[\(]\s*(\d{1,4})\s*[\]\)]/g;
+    while ((match = bracket.exec(text))) {
+      const episode = Number(match[1]);
+      if (episode > 0 && episode <= 999 && !commonVideoNumber(episode)) return "E" + episode;
+    }
+    return "";
+  }
+
+  function applyFileNamesMode() {
+    els.fileList.classList.toggle("show-full-names", state.showFullFileNames);
+    els.toggleFileNamesBtn.textContent = state.showFullFileNames ? "紧凑名称" : "完整名称";
+    els.toggleFileNamesBtn.setAttribute("aria-pressed", state.showFullFileNames ? "true" : "false");
+  }
+
   function renderFiles() {
     if (!state.files.length) {
       els.fileList.innerHTML = '<div class="empty">此目录为空（把视频放入 MEDIA_DIR 后刷新）</div>';
@@ -744,30 +843,33 @@
     state.files.forEach(function (entry) {
       const row = document.createElement("div");
       row.className = "file-row" + (entry.isDir ? " dir" : "");
+      const episode = entry.isDir ? "" : extractEpisodeLabel(entry.name);
+      const title = entry.name + (entry.mimeType ? " · " + entry.mimeType : "");
       row.innerHTML =
-        "<span>" +
+        '<span class="file-icon">' +
         (entry.isDir ? "📁" : "🎬") +
         "</span>" +
+        '<div class="file-main">' +
+        (episode ? '<span class="file-episode">' + escapeHtml(episode) + "</span>" : "") +
         '<span class="file-name" title="' +
-        escapeHtml(entry.name) +
+        escapeHtml(title) +
         '">' +
         escapeHtml(entry.name) +
-        "</span>" +
+        "</span></div>" +
         '<span class="file-mime">' +
         escapeHtml(entry.mimeType || (entry.isDir ? "文件夹" : "")) +
         "</span>" +
         '<span class="file-size">' +
         (entry.isDir ? "-" : formatSize(entry.size)) +
         "</span>" +
-        "<span></span>";
+        '<div class="file-actions"></div>';
       if (entry.isDir) {
         row.addEventListener("click", function () {
           loadFiles(entry.path);
         });
       } else {
         const historyEntry = historyForFile(entry);
-        const actions = document.createElement("div");
-        actions.className = "file-actions";
+        const actions = row.querySelector(".file-actions");
         const castBtn = document.createElement("button");
         castBtn.textContent = historyEntry ? "继续播放" : "投屏";
         castBtn.disabled = !state.selectedDeviceId;
@@ -803,7 +905,6 @@
           send({ type: "queueAdd", deviceId: state.selectedDeviceId, path: entry.path });
         });
         actions.appendChild(queueBtn);
-        row.lastElementChild.appendChild(actions);
       }
       els.fileList.appendChild(row);
     });
@@ -814,6 +915,12 @@
   els.loadMoreBtn.addEventListener("click", function () {
     loadFiles(state.currentPath, true);
   });
+
+  els.toggleFileNamesBtn.addEventListener("click", function () {
+    state.showFullFileNames = !state.showFullFileNames;
+    applyFileNamesMode();
+  });
+  applyFileNamesMode();
 
   els.clearHistoryBtn.addEventListener("click", function () {
     if (!state.history.length) return;
@@ -866,11 +973,13 @@
 
   els.refreshDevicesBtn.addEventListener("click", function () {
     if (!send({ type: "refreshDevices" })) return;
-    showToast("正在重新扫描 DLNA 设备…");
+    showToast("正在刷新设备并重连离线电视…");
     els.refreshDevicesBtn.disabled = true;
-    setTimeout(function () {
+    if (refreshDevicesTimer) clearTimeout(refreshDevicesTimer);
+    refreshDevicesTimer = setTimeout(function () {
+      refreshDevicesTimer = null;
       els.refreshDevicesBtn.disabled = false;
-    }, 6000);
+    }, 10000);
   });
 
   els.seekSlider.addEventListener("pointerdown", function () {
@@ -980,6 +1089,24 @@
 
   function requestNetworkSettings() {
     send({ type: "getNetworkSettings" });
+  }
+
+  function initDlnaSubtitleMode() {
+    try {
+      const saved = localStorage.getItem("casthub-subtitle-mode");
+      if (saved === "auto" || saved === "server" || saved === "off") {
+        els.dlnaSubtitleMode.value = saved;
+      }
+    } catch (error) {
+      /* ignore */
+    }
+    els.dlnaSubtitleMode.addEventListener("change", function () {
+      try {
+        localStorage.setItem("casthub-subtitle-mode", els.dlnaSubtitleMode.value);
+      } catch (error) {
+        /* ignore */
+      }
+    });
   }
 
   function initNetworkSettings() {
@@ -1155,6 +1282,7 @@
   function setTvDesktopBusy(busy) {
     state.tvDesktopBusy = !!busy;
     els.tvDesktopInstallBtn.disabled = !!busy;
+    if (els.tvDesktopMultiscreenBtn) els.tvDesktopMultiscreenBtn.disabled = !!busy;
     els.tvDesktopUninstallBtn.disabled = !!busy || !state.tvDesktop || !state.tvDesktop.adb || !state.tvDesktop.adb.available;
     els.tvDesktopRefreshBtn.disabled = !!busy;
     els.tvDesktopInstallBtn.textContent = tvDesktopInstallLabel(!!busy);
@@ -1226,6 +1354,52 @@
       state.tvDesktopInstalledPending = deviceId;
     }
     requestTvDesktopInfo(true);
+  }
+
+  function renderTvDesktopGuide(guide, tip) {
+    const tipBox = els.tvDesktopBrandTip;
+    const box = els.tvDesktopGuide;
+    if (!tipBox || !box) return;
+    tipBox.textContent = "";
+    tipBox.hidden = !tip;
+    if (tip) tipBox.textContent = tip;
+    box.innerHTML = "";
+    box.hidden = !guide;
+    const multiBtn = els.tvDesktopMultiscreenBtn;
+    if (multiBtn) {
+      const fallback = guide && guide.fallback && guide.fallback.method === "multiscreen" ? guide.fallback : null;
+      multiBtn.hidden = !fallback;
+      multiBtn.textContent = fallback ? fallback.label : "没有 U 盘？用多屏互动推送";
+      multiBtn.title = fallback && fallback.description ? fallback.description : "";
+    }
+    if (!guide) return;
+    const title = document.createElement("h3");
+    title.textContent = guide.title || "安装指引";
+    box.appendChild(title);
+    if (guide.summary) {
+      const summary = document.createElement("p");
+      summary.textContent = guide.summary;
+      box.appendChild(summary);
+    }
+    if (Array.isArray(guide.steps) && guide.steps.length) {
+      const list = document.createElement("ol");
+      guide.steps.forEach(function (step) {
+        const item = document.createElement("li");
+        item.textContent = step;
+        list.appendChild(item);
+      });
+      box.appendChild(list);
+    }
+    if (Array.isArray(guide.notes) && guide.notes.length) {
+      const notes = document.createElement("ul");
+      notes.className = "notes";
+      guide.notes.forEach(function (note) {
+        const item = document.createElement("li");
+        item.textContent = note;
+        notes.appendChild(item);
+      });
+      box.appendChild(notes);
+    }
   }
 
   function renderTvDesktop() {
@@ -1361,6 +1535,7 @@
     const profile = info.deviceProfile;
     if (profile) {
       const parts = [];
+      if (profile.brand) parts.push(profile.brand);
       if (profile.model) parts.push(profile.model);
       if (profile.manufacturer) parts.push(profile.manufacturer);
       if (profile.sdkInt !== null && profile.sdkInt !== undefined) parts.push("Android API " + profile.sdkInt);
@@ -1408,6 +1583,10 @@
       }
     }
 
+    // 切换应用/变体后旧响应里的 installGuide 仍可能挂在 state 上，等待新信息期间不要展示旧指南。
+    const guide = selectionPending ? null : info.installGuide || state.tvDesktopResultGuide;
+    const brandTip = selectionPending ? null : info.brandTip || state.tvDesktopResultTip;
+    renderTvDesktopGuide(guide, brandTip);
     setTvDesktopBusy(state.tvDesktopBusy);
     if (selectionPending) {
       els.tvDesktopInstallBtn.disabled = true;
@@ -1417,9 +1596,12 @@
     }
     els.tvDesktopInstallBtn.textContent = state.tvDesktopBusy
       ? "正在执行…"
-      : installKind === "launcher"
-        ? "一键安装桌面"
-        : "安装 " + appName;
+      : guide && guide.method === "usb"
+        ? "请按上方 U 盘步骤安装"
+        : installKind === "launcher"
+          ? "一键安装桌面"
+          : "安装 " + appName;
+    if (guide && guide.method === "usb" && !state.tvDesktopBusy) els.tvDesktopInstallBtn.disabled = true;
     els.tvDesktopUninstallBtn.textContent = installKind === "launcher" ? "还原原桌面" : "卸载 " + appName;
   }
 
@@ -1446,6 +1628,7 @@
   }
 
   function renderTvDesktopResult(result) {
+    renderTvDesktopGuide(result.installGuide, result.brandTip);
     const steps = Array.isArray(result.steps) ? result.steps : [];
     els.tvDesktopSteps.innerHTML = "";
     steps.forEach(function (step) {
@@ -1496,8 +1679,7 @@
     fallback();
   }
 
-  function initTvDesktop() {
-    els.tvDesktopInstallBtn.addEventListener("click", function () {
+  function startTvDesktopInstall(installMethod) {
       if (state.tvDesktopBusy) return;
       const target = selectedTvDesktopTarget();
       if (!target) {
@@ -1519,14 +1701,17 @@
       const variantName = info.variantName ? "（" + info.variantName + "）" : "";
       if (
         !window.confirm(
-          isLauncher
-            ? "即将在「" + (target.name || target.ip) + "」上安装 " + appName + " 并接管 Home 键，确定继续？"
-            : "即将在「" + (target.name || target.ip) + "」上安装 " + appName + variantName + "，确定继续？",
+          installMethod === "multiscreen"
+            ? "即将通过 TCL 多屏互动把 " + appName + variantName + " 推送到「" + (target.name || target.ip) + "」安装。电视上会弹窗，请用遥控器选择「同意」。确定继续？"
+            : isLauncher
+              ? "即将在「" + (target.name || target.ip) + "」上安装 " + appName + " 并接管 Home 键，确定继续？"
+              : "即将在「" + (target.name || target.ip) + "」上安装 " + appName + variantName + "，确定继续？",
         )
       ) {
         return;
       }
       const payload = { type: "installDesktop", deviceId: target.deviceId };
+      if (installMethod === "multiscreen") payload.installMethod = "multiscreen";
       if (selectedApp) payload.appId = selectedApp.id;
       else if (info.activeAppId) payload.appId = info.activeAppId;
       // 自动匹配时把 "auto" 传给中枢，让它在真正安装前按当时的系统属性再确认一次变体。
@@ -1546,6 +1731,8 @@
         }
         payload.allowUnverified = true;
       }
+      state.tvDesktopResultGuide = null;
+      state.tvDesktopResultTip = null;
       els.tvDesktopStepsWrap.hidden = true;
       setTvDesktopBusy(true);
       setTvDesktopStatus("正在准备…", false);
@@ -1554,6 +1741,14 @@
         setTvDesktopBusy(false);
         setTvDesktopProgress(null);
       }
+    }
+
+  function initTvDesktop() {
+    els.tvDesktopInstallBtn.addEventListener("click", function () {
+      startTvDesktopInstall("adb");
+    });
+    els.tvDesktopMultiscreenBtn.addEventListener("click", function () {
+      startTvDesktopInstall("multiscreen");
     });
 
     els.tvDesktopUninstallBtn.addEventListener("click", function () {
@@ -1598,6 +1793,8 @@
     });
 
     els.tvDesktopDevice.addEventListener("change", function () {
+      state.tvDesktopResultGuide = null;
+      state.tvDesktopResultTip = null;
       renderTvDesktop();
     });
 
@@ -1605,6 +1802,8 @@
     els.tvDesktopApp.addEventListener("change", function () {
       state.tvDesktopAppId = els.tvDesktopApp.value || null;
       state.tvDesktopVariantId = null;
+      state.tvDesktopResultGuide = null;
+      state.tvDesktopResultTip = null;
       // 换应用后变体下拉要回到「自动匹配」，否则会沿用上一个应用选中的变体 id。
       els.tvDesktopVariant.value = "";
       state.tvDesktopInstalled = {};
@@ -1616,6 +1815,8 @@
 
     els.tvDesktopVariant.addEventListener("change", function () {
       state.tvDesktopVariantId = els.tvDesktopVariant.value || null;
+      state.tvDesktopResultGuide = null;
+      state.tvDesktopResultTip = null;
       state.tvDesktopInstalled = {};
       state.tvDesktopInstalledPending = null;
       state.tvDesktopAutoQueried = true;
@@ -1674,5 +1875,6 @@
   start();
   initDesktopSettings();
   initTvDesktop();
+  initDlnaSubtitleMode();
   initNetworkSettings();
 })();

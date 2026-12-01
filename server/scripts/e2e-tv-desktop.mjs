@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -258,6 +259,97 @@ function stepByKey(result, key) {
   return (result.steps ?? []).find((step) => step.key === key);
 }
 
+function freeTcpPort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = address && typeof address !== "string" ? address.port : 0;
+      server.close(() => (port ? resolve(port) : reject(new Error("无法分配测试端口"))));
+    });
+  });
+}
+
+function encodeTclMessage(text) {
+  const body = Buffer.from(text, "utf8");
+  const header = Buffer.alloc(4);
+  header.writeInt32BE(body.length, 0);
+  return Buffer.concat([header, body]);
+}
+
+/** 模拟 TCL 多屏互动服务：握手 → 接收 INSTALL → 真正拉取它给的 URL → 报告下载/安装成功。 */
+function startFakeTclMultiscreen(port, adbStateFile, packageName, expectedBytes, options = {}) {
+  const received = { messages: [], apkBytes: null, url: null, error: null, done: false, versionCode: null };
+  const server = net.createServer((socket) => {
+    let buffer = Buffer.alloc(0);
+    const send = (text) => socket.write(encodeTclMessage(text));
+    send("253>>1>>0");
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length >= 4) {
+        const length = buffer.readInt32BE(0);
+        if (buffer.length < 4 + length) break;
+        const message = buffer.subarray(4, 4 + length).toString("utf8");
+        buffer = buffer.subarray(4 + length);
+        received.messages.push(message);
+        if (!message.startsWith("223>>INSTALL>>")) continue;
+        const parts = message.split(">>");
+        received.url = parts[4] ?? null;
+        received.versionCode = parts[6] ?? null;
+        send("223>>INSTALL>>" + packageName + ">>" + (parts[3] ?? "CastHub TV") + ">>confirm_pending");
+        // 模拟电视系统校验拒绝（PROGRESS 阶段 4）：必须快速返回失败，而不是等到 180 秒超时。
+        if (options.mode === "verify-reject") {
+          send("223>>PROGRESS>>" + packageName + ">>CastHub TV>>4>>0");
+          received.done = true;
+          continue;
+        }
+        if (options.mode === "installed-status") {
+          const state = JSON.parse(fs.readFileSync(adbStateFile, "utf8"));
+          state.packages = state.packages || {};
+          state.packages[packageName] = { version: "0.3.4", versionCode: 11 };
+          state.focus = packageName;
+          fs.writeFileSync(adbStateFile, JSON.stringify(state));
+          send("223>>INSTALL>>" + packageName + ">>CastHub TV>>installing");
+          setTimeout(() => {
+            send("223>>INSTALL>>" + packageName + ">>CastHub TV>>installed");
+            received.done = true;
+          }, 100);
+          continue;
+        }
+        void (async () => {
+          try {
+            if (!received.url) throw new Error("INSTALL 消息没有 APK URL");
+            const response = await fetch(received.url);
+            if (!response.ok) throw new Error("下载 APK 失败: HTTP " + response.status);
+            const bytes = Buffer.from(await response.arrayBuffer());
+            received.apkBytes = bytes;
+            if (expectedBytes && !bytes.equals(expectedBytes)) throw new Error("推送的 APK 内容不一致");
+            const state = JSON.parse(fs.readFileSync(adbStateFile, "utf8"));
+            state.packages = state.packages || {};
+            state.packages[packageName] = { version: "0.3.4", versionCode: 11 };
+            state.focus = packageName;
+            fs.writeFileSync(adbStateFile, JSON.stringify(state));
+            send("223>>PROGRESS>>" + packageName + ">>CastHub TV>>1>>100");
+            await sleep(100);
+            send("223>>PROGRESS>>" + packageName + ">>CastHub TV>>3>>0");
+            await sleep(100);
+            send("223>>PROGRESS>>" + packageName + ">>CastHub TV>>5>>0");
+            received.done = true;
+          } catch (error) {
+            received.error = error;
+            socket.destroy();
+          }
+        })();
+      }
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => resolve({ server, received }));
+  });
+}
+
 function lastLine(text) {
   const parts = String(text ?? "")
     .split(/\r?\n/)
@@ -313,14 +405,15 @@ async function main() {
   console.log("测试临时目录:", tempDir);
   console.log("测试 DATA_DIR:", dataDir);
 
-  console.log("\n[1/12] 启动 fake-tv ...");
+  console.log("\n[1/13] 启动 fake-tv ...");
   const fakeTv = startProcess("fake-tv", ["scripts/fake-tv.mjs"], {
     cwd: SERVER_DIR,
     env: { ...process.env, FAKE_TV_PORT: String(TV_PORT), FAKE_TV_TOKEN: TV_TOKEN, FAKE_TV_NAME: "Fake TV" }
   });
   await fakeTv.waitFor(/LISTENING/, 10000, "fake-tv 监听");
 
-  console.log("[2/12] 启动中枢（fake adb + 本地 APK）...");
+  console.log("[2/13] 启动中枢（fake adb + 本地 APK）...");
+  const tclControlPort = await freeTcpPort();
   const serverEnv = {
     ...process.env,
     PORT: String(HTTP_PORT),
@@ -336,13 +429,14 @@ async function main() {
     CASTHUB_RELEASE_JSON: casthubReleaseJson,
     FAKE_ADB_MODE_FILE: modeFile,
     FAKE_ADB_LOG: adbLog,
-    FAKE_ADB_STATE: adbState
+    FAKE_ADB_STATE: adbState,
+    TCL_MULTISCREEN_PORT: String(tclControlPort)
   };
   const server = startProcess("server", ["--import", "tsx", "src/index.ts"], { cwd: SERVER_DIR, env: serverEnv });
   await server.waitFor(/CastHub 已启动/, 20000, "中枢启动");
   await waitForHttp(`http://127.0.0.1:${HTTP_PORT}/api/files?path=`);
 
-  console.log("[3/12] 连接控制台并读取电视助手信息 ...");
+  console.log("[3/13] 连接控制台并读取电视助手信息 ...");
   const consoleClient = await ConsoleClient.connect(`ws://127.0.0.1:${HTTP_PORT}/console?token=${CONSOLE_TOKEN}`);
   await consoleClient.waitFor((m) => m.type === "devices", 5000, "初始 devices");
   consoleClient.send({ type: "addDevice", address: `ws://127.0.0.1:${TV_PORT}`, token: TV_TOKEN });
@@ -365,7 +459,7 @@ async function main() {
   assert(info.busy === false, "电视助手初始不忙");
   assert(info.packageName === AERIAL_PACKAGE, "面板显示目标包名 " + info.packageName);
 
-  console.log("[4/12] 已装版本与更新提示（A）+ 刷新绕过缓存（B）...");
+  console.log("[4/13] 已装版本与更新提示（A）+ 刷新绕过缓存（B）...");
   consoleClient.send({ type: "getDesktopInfo", deviceId: device.id });
   const installedInfo = await consoleClient.waitFor(
     (m) => m.type === "desktopInfo" && m.installed && m.installed.deviceId === device.id,
@@ -433,7 +527,7 @@ async function main() {
     "desktopInfo(恢复)"
   );
 
-  console.log("[5/12] 一键安装（成功路径）...");
+  console.log("[5/13] 一键安装（成功路径）...");
   const progressSeen = [];
   const collectProgress = setInterval(() => {
     for (const msg of consoleClient.messages) {
@@ -477,7 +571,7 @@ async function main() {
     "fake adb 处理了 version 探测"
   );
 
-  console.log("[6/12] 未授权路径（unauthorized）...");
+  console.log("[6/13] 未授权路径（unauthorized）...");
   fs.writeFileSync(modeFile, "unauthorized");
   consoleClient.send({ type: "installDesktop", deviceId: device.id });
   const unauthorizedResult = await consoleClient.waitFor(
@@ -489,7 +583,7 @@ async function main() {
   assert(stepByKey(unauthorizedResult, "state").ok === false, "get-state 步骤被判定失败");
   assert(!stepByKey(unauthorizedResult, "install"), "未授权时不继续执行 install");
 
-  console.log("[7/12] 厂商拒绝（INSTALL_FAILED_USER_RESTRICTED）与自定义地址拒绝 ...");
+  console.log("[7/13] 厂商拒绝（INSTALL_FAILED_USER_RESTRICTED）与自定义地址拒绝 ...");
   fs.writeFileSync(modeFile, "user-restricted");
   consoleClient.send({ type: "installDesktop", deviceId: device.id });
   const restrictedResult = await consoleClient.waitFor(
@@ -511,7 +605,7 @@ async function main() {
   assert(customUrlResult.message.includes("https://"), "自定义地址仅允许 https: " + customUrlResult.message);
   assert(readAdbCalls(adbLog).length === callsBefore, "自定义地址被拒时没有执行 adb");
 
-  console.log("[8/12] 还原（最小步骤）与忙时拒绝 ...");
+  console.log("[8/13] 还原（最小步骤）与忙时拒绝 ...");
   fs.writeFileSync(modeFile, "slow");
   const slowMark = consoleClient.mark();
   consoleClient.send({ type: "installDesktop", deviceId: device.id });
@@ -551,7 +645,7 @@ async function main() {
   assert(stateAfter.accessibility === "com.example/.Svc", "无障碍列表已剔除 Aerial 守护项: " + stateAfter.accessibility);
 
 
-  console.log("[9/12] 红果短剧：应用目录、变体、安装/更新提示/共存/卸载 ...");
+  console.log("[9/13] 红果短剧：应用目录、变体、安装/更新提示/共存/卸载 ...");
   const appsMark = consoleClient.mark();
   consoleClient.send({ type: "getDesktopInfo", appId: "hongguo", force: true });
   const hongguoInfo = await consoleClient.waitForAfter(
@@ -690,7 +784,7 @@ async function main() {
   assert(!finalState.packages[HONGGUO_PACKAGE], "fake 设备上红果标准版已卸载");
   assert(!!finalState.packages[HONGGUO_MPV_PACKAGE], "卸载标准版不影响 MPV 版: " + Object.keys(finalState.packages).join(","));
 
-  console.log("[10/12] TVBox：共享包名应用目录、六变体、先卸旧包再安装、卸载 ...");
+  console.log("[10/13] TVBox：共享包名应用目录、六变体、先卸旧包再安装、卸载 ...");
   const tvboxMark = consoleClient.mark();
   consoleClient.send({ type: "getDesktopInfo", appId: "tvbox", force: true });
   const tvboxInfo = await consoleClient.waitForAfter(
@@ -778,7 +872,7 @@ async function main() {
   const tvboxFinalState = JSON.parse(fs.readFileSync(adbState, "utf8"));
   assert(!tvboxFinalState.packages[TVBOX_PACKAGE], "fake 设备上 TVBox 已卸载");
 
-  console.log("[11/12] CastHub TV：官方电视端目录、下载校验与安装/卸载 ...");
+  console.log("[11/13] CastHub TV：官方电视端目录、下载校验与安装/卸载 ...");
   const casthubMark = consoleClient.mark();
   consoleClient.send({ type: "getDesktopInfo", appId: "casthub", force: true });
   const casthubInfo = await consoleClient.waitForAfter(
@@ -831,7 +925,7 @@ async function main() {
   const casthubFinalState = JSON.parse(fs.readFileSync(adbState, "utf8"));
   assert(!casthubFinalState.packages[CASTHUB_PACKAGE], "fake 设备上 CastHub TV 已卸载");
 
-  console.log("[12/12] 自动匹配：先读电视系统属性，再决定装哪个资产 ...");
+  console.log("[12/13] 自动匹配：先读电视系统属性，再决定装哪个资产 ...");
   // 老电视：Android 5.1（API 22）+ 只有 32 位 ABI → 红果必须选 android5 变体。
   const oldTvProps = {
     "ro.product.manufacturer": "OldBrand",
@@ -930,7 +1024,22 @@ async function main() {
   assert(noPropInfo.variantSource === "fallback", "回退时标记 fallback: " + noPropInfo.variantSource);
   assert(noPropInfo.variantReason.includes("默认变体"), "回退原因对用户可见: " + noPropInfo.variantReason);
 
-  // 手动指定变体时不探测、直接尊重用户选择。
+  // 手动指定变体时仍要探测品牌，因为 TCL 的安装拦截与变体无关。
+  fs.writeFileSync(
+    adbState,
+    JSON.stringify({
+      packages: {},
+      accessibility: "com.example/.Svc",
+      props: {
+        "ro.product.brand": "Xiaomi",
+        "ro.product.manufacturer": "Xiaomi",
+        "ro.product.model": "Manual TV",
+        "ro.build.version.sdk": "30",
+        "ro.product.cpu.abilist": "arm64-v8a,armeabi-v7a",
+        "ro.product.cpu.abi": "arm64-v8a"
+      }
+    })
+  );
   const manualMark = consoleClient.mark();
   consoleClient.send({ type: "getDesktopInfo", appId: "tvbox", deviceId: device.id, variantId: "python", force: true });
   const manualInfo = await consoleClient.waitForAfter(
@@ -940,7 +1049,10 @@ async function main() {
     "desktopInfo(手动变体)"
   );
   assert(manualInfo.variantSource === "manual", "手动选变体时标记 manual: " + manualInfo.variantSource);
-  assert(manualInfo.deviceProfile === null, "手动选变体时不做系统属性探测（省一次 adb 往返）");
+  assert(
+    manualInfo.deviceProfile && manualInfo.deviceProfile.brand === "Xiaomi",
+    "手动选变体仍探测品牌（用于 TCL 安装拦截判断）"
+  );
 
   // 安装链路真的按自动匹配结果下载对应资产：API 22 老电视 → android5 包。
   fs.writeFileSync(
@@ -968,6 +1080,290 @@ async function main() {
   const autoCalls = readAdbCalls(adbLog);
   const getpropCalls = autoCalls.filter((call) => Array.isArray(call.args) && call.args.includes("getprop"));
   assert(getpropCalls.length > 0, "自动匹配通过 adb shell getprop 读取系统属性，共 " + getpropCalls.length + " 次");
+
+  console.log("[13/13] 品牌安装策略：TCL 前置拦截、其他品牌提示与失败兜底 ...");
+  // 只给 ro.product.brand，manufacturer/model 都是通用值，验证品牌判断确实来自 ro.product.brand。
+  const tclProps = {
+    "ro.product.brand": "TCL",
+    "ro.product.manufacturer": "Unknown",
+    "ro.product.model": "Smart TV 55",
+    "ro.product.device": "smart_tv",
+    "ro.build.version.sdk": "30",
+    "ro.product.cpu.abilist": "arm64-v8a,armeabi-v7a",
+    "ro.product.cpu.abi": "arm64-v8a"
+  };
+  fs.writeFileSync(adbState, JSON.stringify({ packages: {}, accessibility: "com.example/.Svc", props: tclProps }));
+  const tclInfoMark = consoleClient.mark();
+  consoleClient.send({ type: "getDesktopInfo", appId: "casthub", deviceId: device.id, force: true });
+  const tclInfo = await consoleClient.waitForAfter(
+    tclInfoMark,
+    (m) => m.type === "desktopInfo" && m.activeAppId === "casthub" && m.deviceProfile?.brand === "TCL",
+    30000,
+    "desktopInfo(TCL)"
+  );
+  assert(tclInfo.deviceProfile.brand === "TCL", "ro.product.brand=TCL 被读入设备档案（manufacturer 仍是 Unknown）");
+  assert(tclInfo.installGuide && tclInfo.installGuide.brandId === "tcl", "TCL 面板返回品牌安装指引");
+  assert(tclInfo.installGuide.method === "usb", "TCL 指引方式是 U 盘安装: " + tclInfo.installGuide.method);
+  assert(tclInfo.installGuide.title.includes("U 盘"), "指引标题明确提示 U 盘: " + tclInfo.installGuide.title);
+  assert(
+    tclInfo.installGuide.steps.some((step) => step.includes("CastHub-TV.apk")),
+    "U 盘步骤带上 CastHub-TV.apk 文件名"
+  );
+  assert(tclInfo.brandTip === null, "TCL 直接给阻断式指引，不再重复品牌提示");
+  assert(
+    tclInfo.installGuide.fallback && tclInfo.installGuide.fallback.method === "multiscreen",
+    "TCL 指引带「多屏互动推送」兜底"
+  );
+
+  // 手动选变体时 info() 也必须探测品牌并显示 TCL 指引，不能等到安装时才补。
+  const tclManualInfoMark = consoleClient.mark();
+  consoleClient.send({ type: "getDesktopInfo", appId: "casthub", deviceId: device.id, variantId: "standard", force: true });
+  const tclManualInfo = await consoleClient.waitForAfter(
+    tclManualInfoMark,
+    (m) => m.type === "desktopInfo" && m.activeAppId === "casthub" && m.variantId === "standard",
+    30000,
+    "desktopInfo(TCL 手动变体)"
+  );
+  assert(tclManualInfo.deviceProfile && tclManualInfo.deviceProfile.brand === "TCL", "手动变体也读取电视品牌");
+  assert(
+    tclManualInfo.installGuide && tclManualInfo.installGuide.brandId === "tcl",
+    "手动变体也显示 TCL U 盘指引"
+  );
+
+  // 红果这类带 {version} 的资产名必须显示真实发布文件名，不能变成 hongguo-tv-.apk。
+  writeHongguoRelease(hongguoReleaseJson, hongguoApks.standard, hongguoSha);
+  const tclHongguoMark = consoleClient.mark();
+  consoleClient.send({ type: "getDesktopInfo", appId: "hongguo", deviceId: device.id, force: true });
+  const tclHongguoInfo = await consoleClient.waitForAfter(
+    tclHongguoMark,
+    (m) => m.type === "desktopInfo" && m.activeAppId === "hongguo" && m.installGuide?.brandId === "tcl",
+    30000,
+    "desktopInfo(TCL/红果资产名)"
+  );
+  const hongguoGuideText = (tclHongguoInfo.installGuide.steps ?? []).join(" ");
+  assert(hongguoGuideText.includes("hongguo-tv-0.2.182.apk"), "TCL 指南使用真实红果资产名: " + hongguoGuideText);
+  assert(!hongguoGuideText.includes("hongguo-tv-.apk"), "TCL 指南不再出现空版本占位文件名");
+
+  // 手动选变体也必须先判断品牌；不能因为跳过变体探测就漏掉 TCL 拦截。
+  const tclCallsBefore = readAdbCalls(adbLog).length;
+  const tclInstallMark = consoleClient.mark();
+  consoleClient.send({ type: "installDesktop", deviceId: device.id, appId: "casthub", variantId: "standard" });
+  const tclInstall = await consoleClient.waitForAfter(
+    tclInstallMark,
+    (m) => m.type === "desktopResult" && m.action === "install" && m.appId === "casthub" && m.ok === false,
+    60000,
+    "desktopResult(TCL 前置拦截)"
+  );
+  assert(tclInstall.message.includes("U 盘"), "TCL 安装直接返回 U 盘提示: " + tclInstall.message);
+  assert(tclInstall.installGuide && tclInstall.installGuide.brandId === "tcl", "失败结果仍带 TCL 安装指引");
+  const brandCheckStep = stepByKey(tclInstall, "brand-check");
+  assert(!!brandCheckStep, "安装流程记录了品牌检查步骤");
+  assert(
+    brandCheckStep.command.includes("getprop ro.product.brand"),
+    "品牌检查命令读取 ro.product.brand: " + brandCheckStep.command
+  );
+  assert(!stepByKey(tclInstall, "download"), "TCL 在下载 APK 前就被拦截");
+  assert(!stepByKey(tclInstall, "install"), "TCL 不执行 adb install");
+  const tclCalls = readAdbCalls(adbLog).slice(tclCallsBefore);
+  assert(
+    tclCalls.some((call) => Array.isArray(call.args) && call.args.includes("getprop")),
+    "TCL 安装前确实执行了 getprop"
+  );
+  assert(
+    !tclCalls.some((call) => Array.isArray(call.args) && call.args.includes("install")),
+    "TCL 安装流程没有执行 adb install"
+  );
+
+  // 没有 U 盘时走多屏互动：不能让 adb install 挡路，必须用 6553 协议推 APK。
+  fs.writeFileSync(adbState, JSON.stringify({ packages: {}, accessibility: "com.example/.Svc", props: tclProps }));
+  const tclMulti = await startFakeTclMultiscreen(tclControlPort, adbState, CASTHUB_PACKAGE, casthubBytes);
+  const tclMultiCallsBefore = readAdbCalls(adbLog).length;
+  const tclMultiMark = consoleClient.mark();
+  consoleClient.send({
+    type: "installDesktop",
+    deviceId: device.id,
+    appId: "casthub",
+    variantId: "standard",
+    installMethod: "multiscreen"
+  });
+  const tclMultiResult = await consoleClient.waitForAfter(
+    tclMultiMark,
+    (m) => m.type === "desktopResult" && m.action === "install" && m.appId === "casthub",
+    60000,
+    "desktopResult(TCL 多屏互动)"
+  );
+  assert(tclMultiResult.ok === true, "TCL 多屏互动安装成功: " + tclMultiResult.message);
+  assert(tclMultiResult.message.includes("多屏互动"), "成功信息说明是多屏互动安装: " + tclMultiResult.message);
+  assert(tclMultiResult.installGuide === null, "多屏互动成功不再残留 U 盘安装指引");
+  const multiStep = stepByKey(tclMultiResult, "multiscreen");
+  assert(!!multiStep && multiStep.ok === true, "安装明细包含成功的多屏互动步骤");
+  assert(!stepByKey(tclMultiResult, "install"), "多屏互动不执行 adb install");
+  assert(!!tclMulti.received.url && tclMulti.received.url.includes("casthub"), "电视收到的 URL 指向 CastHub APK: " + tclMulti.received.url);
+  assert(!!tclMulti.received.apkBytes && tclMulti.received.apkBytes.equals(casthubBytes), "电视实际下载到了完整 APK");
+  assert(tclMulti.received.messages.some((message) => message.startsWith("159>>")), "多屏互动先发送 TCL 握手");
+  assert(!!tclMulti.received.done, "模拟电视完成安装进度上报");
+  assert(tclMulti.received.versionCode === "3003", "多屏互动使用发布版本号生成显示 versionCode: " + tclMulti.received.versionCode);
+  const tclMultiCalls = readAdbCalls(adbLog).slice(tclMultiCallsBefore);
+  assert(
+    tclMultiCalls.some((call) => Array.isArray(call.args) && call.args.includes("reverse")),
+    "多屏互动通过 adb reverse 让电视访问本机 APK"
+  );
+  assert(
+    !tclMultiCalls.some((call) => Array.isArray(call.args) && call.args.includes("install")),
+    "多屏互动没有执行 adb install"
+  );
+  await new Promise((resolve) => tclMulti.server.close(resolve));
+
+  // 电视系统校验拒绝（PROGRESS 阶段 4）：必须立即返回失败，不能等到 180 秒超时。
+  fs.writeFileSync(adbState, JSON.stringify({ packages: {}, accessibility: "com.example/.Svc", props: tclProps }));
+  const tclReject = await startFakeTclMultiscreen(tclControlPort, adbState, CASTHUB_PACKAGE, casthubBytes, {
+    mode: "verify-reject"
+  });
+  const tclRejectMark = consoleClient.mark();
+  consoleClient.send({
+    type: "installDesktop",
+    deviceId: device.id,
+    appId: "casthub",
+    variantId: "standard",
+    installMethod: "multiscreen"
+  });
+  const tclRejectResult = await consoleClient.waitForAfter(
+    tclRejectMark,
+    (m) => m.type === "desktopResult" && m.action === "install" && m.appId === "casthub",
+    30000,
+    "desktopResult(TCL 系统校验拒绝)"
+  );
+  assert(tclRejectResult.ok === false, "TCL 系统校验拒绝返回失败: " + tclRejectResult.message);
+  assert(tclRejectResult.message.includes("系统校验"), "失败信息说明系统校验拒绝: " + tclRejectResult.message);
+  assert(
+    (stepByKey(tclRejectResult, "multiscreen")?.output ?? "").includes("PROGRESS 阶段 4"),
+    "多屏互动步骤记录系统校验拒绝阶段"
+  );
+  await new Promise((resolve) => tclReject.server.close(resolve));
+
+  // INSTALL 状态直接上报 installing → installed（不依赖 PROGRESS 阶段 5）也要能完成。
+  fs.writeFileSync(adbState, JSON.stringify({ packages: {}, accessibility: "com.example/.Svc", props: tclProps }));
+  const tclInstalledStatus = await startFakeTclMultiscreen(tclControlPort, adbState, CASTHUB_PACKAGE, casthubBytes, {
+    mode: "installed-status"
+  });
+  const tclInstalledMark = consoleClient.mark();
+  consoleClient.send({
+    type: "installDesktop",
+    deviceId: device.id,
+    appId: "casthub",
+    variantId: "standard",
+    installMethod: "multiscreen"
+  });
+  const tclInstalledResult = await consoleClient.waitForAfter(
+    tclInstalledMark,
+    (m) => m.type === "desktopResult" && m.action === "install" && m.appId === "casthub",
+    30000,
+    "desktopResult(TCL INSTALL installed)"
+  );
+  assert(tclInstalledResult.ok === true, "INSTALL installed 状态安装成功: " + tclInstalledResult.message);
+  assert(!!tclInstalledStatus.received.done, "模拟电视发送 INSTALL installed 状态");
+  await new Promise((resolve) => tclInstalledStatus.server.close(resolve));
+
+  // Aerial 是桌面类应用，TCL 指引要额外提醒 guard 版。
+  const tclAerialMark = consoleClient.mark();
+  consoleClient.send({ type: "getDesktopInfo", appId: "aerial", deviceId: device.id, force: true });
+  const tclAerialInfo = await consoleClient.waitForAfter(
+    tclAerialMark,
+    (m) => m.type === "desktopInfo" && m.activeAppId === "aerial" && m.installGuide?.brandId === "tcl",
+    30000,
+    "desktopInfo(TCL/Aerial)"
+  );
+  assert(
+    tclAerialInfo.installGuide.notes.some((note) => note.includes("guard")),
+    "TCL 上的 Aerial 指引提醒使用 guard 版"
+  );
+
+  // 小米：不阻断 ADB，但提前提示打开 ADB 调试与未知来源安装。
+  const xiaomiProps = {
+    "ro.product.brand": "Xiaomi",
+    "ro.product.manufacturer": "Unknown",
+    "ro.product.model": "Smart TV 65",
+    "ro.product.device": "smart_tv",
+    "ro.build.version.sdk": "30",
+    "ro.product.cpu.abilist": "arm64-v8a,armeabi-v7a",
+    "ro.product.cpu.abi": "arm64-v8a"
+  };
+  fs.writeFileSync(adbState, JSON.stringify({ packages: {}, accessibility: "com.example/.Svc", props: xiaomiProps }));
+  const xiaomiMark = consoleClient.mark();
+  consoleClient.send({ type: "getDesktopInfo", appId: "casthub", deviceId: device.id, force: true });
+  const xiaomiInfo = await consoleClient.waitForAfter(
+    xiaomiMark,
+    (m) => m.type === "desktopInfo" && m.activeAppId === "casthub" && m.deviceProfile?.brand === "Xiaomi",
+    30000,
+    "desktopInfo(Xiaomi)"
+  );
+  assert(xiaomiInfo.installGuide === null, "小米不阻断 ADB 安装");
+  assert(String(xiaomiInfo.brandTip).includes("小米"), "小米提示包含品牌名: " + xiaomiInfo.brandTip);
+  assert(String(xiaomiInfo.brandTip).includes("ADB"), "小米提示说明 ADB 调试设置: " + xiaomiInfo.brandTip);
+
+  // 创维：用户拒绝（USER_RESTRICTED）后补 verifier_verify_adb_installs 处理步骤。
+  const skyworthProps = {
+    "ro.product.brand": "Skyworth",
+    "ro.product.manufacturer": "Unknown",
+    "ro.product.model": "Smart TV 75",
+    "ro.product.device": "smart_tv",
+    "ro.build.version.sdk": "30",
+    "ro.product.cpu.abilist": "arm64-v8a,armeabi-v7a",
+    "ro.product.cpu.abi": "arm64-v8a"
+  };
+  fs.writeFileSync(adbState, JSON.stringify({ packages: {}, accessibility: "com.example/.Svc", props: skyworthProps }));
+  fs.writeFileSync(modeFile, "user-restricted");
+  const skyworthMark = consoleClient.mark();
+  consoleClient.send({ type: "installDesktop", deviceId: device.id, appId: "casthub" });
+  const skyworthResult = await consoleClient.waitForAfter(
+    skyworthMark,
+    (m) => m.type === "desktopResult" && m.action === "install" && m.appId === "casthub" && m.ok === false,
+    60000,
+    "desktopResult(Skyworth user-restricted)"
+  );
+  assert(skyworthResult.message.includes("USB 安装"), "创维失败提示包含 USB 安装: " + skyworthResult.message);
+  assert(skyworthResult.installGuide && skyworthResult.installGuide.brandId === "skyworth", "创维失败后返回品牌指引");
+  assert(skyworthResult.installGuide.method === "settings", "创维指引方式是系统设置: " + skyworthResult.installGuide.method);
+  assert(
+    skyworthResult.installGuide.steps.join(" ").includes("verifier_verify_adb_installs"),
+    "创维指引包含 verifier_verify_adb_installs 修复步骤"
+  );
+  fs.writeFileSync(modeFile, "ok");
+
+  // 未识别品牌遇到 INSTALL_FAILED_VERIFICATION_FAILURE：兜底给 U 盘安装，不只报 adb 错误。
+  const genericProps = {
+    "ro.product.brand": "Generic",
+    "ro.product.manufacturer": "Unknown",
+    "ro.product.model": "Smart TV 43",
+    "ro.product.device": "smart_tv",
+    "ro.build.version.sdk": "30",
+    "ro.product.cpu.abilist": "arm64-v8a,armeabi-v7a",
+    "ro.product.cpu.abi": "arm64-v8a"
+  };
+  fs.writeFileSync(adbState, JSON.stringify({ packages: {}, accessibility: "com.example/.Svc", props: genericProps }));
+  fs.writeFileSync(modeFile, "verification-failure");
+  const verificationMark = consoleClient.mark();
+  consoleClient.send({ type: "installDesktop", deviceId: device.id, appId: "casthub" });
+  const verificationResult = await consoleClient.waitForAfter(
+    verificationMark,
+    (m) => m.type === "desktopResult" && m.action === "install" && m.appId === "casthub" && m.ok === false,
+    60000,
+    "desktopResult(verification failure)"
+  );
+  assert(
+    verificationResult.message.includes("INSTALL_FAILED_VERIFICATION_FAILURE"),
+    "失败信息保留 INSTALL_FAILED_VERIFICATION_FAILURE: " + verificationResult.message
+  );
+  assert(verificationResult.message.includes("U 盘"), "未知品牌也提示改用 U 盘安装");
+  assert(
+    verificationResult.installGuide && verificationResult.installGuide.method === "usb",
+    "未知品牌失败后返回 U 盘安装指引"
+  );
+  assert(
+    !String(verificationResult.installGuide.summary || "").includes("多屏互动"),
+    "非 TCL 品牌不提示不存在的多屏互动兜底"
+  );
+  fs.writeFileSync(modeFile, "ok");
 
   consoleClient.close();
   console.log("\n✅ E2E-TV-DESKTOP 全部通过");

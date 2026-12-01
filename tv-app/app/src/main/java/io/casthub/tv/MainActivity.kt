@@ -1,5 +1,6 @@
 package io.casthub.tv
 
+import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -28,12 +29,13 @@ class MainActivity : AppCompatActivity() {
         codeText = findViewById(R.id.codeText)
         statusText = findViewById(R.id.statusText)
 
-        pairingCode = savedInstanceState?.getString(KEY_CODE) ?: generatePairingCode()
+        pairingCode = savedInstanceState?.getString(KEY_CODE) ?: loadOrCreatePairingCode()
         startServer()
 
         findViewById<Button>(R.id.regenerateButton).setOnClickListener {
             wsServer?.stop()
             pairingCode = generatePairingCode()
+            savePairingCode()
             // Java-WebSocket 的 stop(1000) 异步释放端口，立即重启可能撞上 EADDRINUSE。
             Handler(Looper.getMainLooper()).postDelayed({ startServer() }, 300L)
         }
@@ -67,7 +69,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         // 始终停止旧实例，避免配置变更重建时新实例 bind 9417 发生 EADDRINUSE；
-        // 配对码已通过 onSaveInstanceState 保留，重建后不会变化。
+        // 配对码已持久化到 SharedPreferences，配置变更或重启后不会变化。
         wsServer?.stop()
         wsServer = null
         super.onDestroy()
@@ -78,8 +80,25 @@ class MainActivity : AppCompatActivity() {
         outState.putString(KEY_CODE, pairingCode)
     }
 
+    /** 优先读取电视本地保存的配对码，没有或损坏时生成并保存，重启后保持不变。 */
+    private fun loadOrCreatePairingCode(): String {
+        val saved = pairingPreferences.getString(KEY_CODE, null)
+        if (saved != null && Regex("^\\d{8}$").matches(saved)) return saved
+        val code = generatePairingCode()
+        pairingPreferences.edit().putString(KEY_CODE, code).commit()
+        return code
+    }
+
+    private fun savePairingCode(): Unit {
+        pairingPreferences.edit().putString(KEY_CODE, pairingCode).commit()
+    }
+
     /** 8 位数字配对码，使用 SecureRandom，禁止可预测的伪随机序列。 */
     private fun generatePairingCode(): String = (secureRandom.nextInt(90_000_000) + 10_000_000).toString()
+
+    private val pairingPreferences by lazy {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     /** 枚举本机局域网 IPv4（过滤回环、IPv6、虚拟网卡），优先常见私网网段。 */
     private fun findLanIpv4(): String? {
@@ -110,6 +129,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val PREFS_NAME = "casthub_pairing"
         private const val KEY_CODE = "pairing_code"
     }
 }

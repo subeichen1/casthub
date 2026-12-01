@@ -445,8 +445,10 @@ export function variantSummary(variant: TvAppVariant): {
     autoPriority: variant.autoPriority ?? 100
   };
 }
-/** 电视系统属性（adb shell getprop 的子集），用于自动匹配发行变体。 */
+/** 电视系统属性（adb shell getprop 的子集），用于自动匹配发行变体与判断安装方式。 */
 export interface TvDeviceProfile {
+  /** 品牌（ro.product.brand）；TCL 等固件会据此改用 U 盘安装。 */
+  brand: string | null;
   manufacturer: string | null;
   model: string | null;
   device: string | null;
@@ -492,6 +494,7 @@ export function parseDeviceProfile(input: string | Record<string, string>): TvDe
     }
   }
   return {
+    brand: firstProp(props, ["ro.product.brand"]),
     manufacturer: firstProp(props, ["ro.product.manufacturer"]),
     model: firstProp(props, ["ro.product.model"]),
     device: firstProp(props, ["ro.product.device"]),
@@ -523,6 +526,7 @@ function abiCompatible(variant: TvAppVariant, abis: readonly string[]): boolean 
 
 function describeProfile(profile: TvDeviceProfile): string {
   const parts: string[] = [];
+  if (profile.brand) parts.push(profile.brand);
   if (profile.sdkInt !== null) parts.push("Android API " + profile.sdkInt);
   if (profile.abis.length > 0) parts.push(profile.abis[0]);
   if (profile.model) parts.push(profile.model);
