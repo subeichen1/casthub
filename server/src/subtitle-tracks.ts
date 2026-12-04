@@ -161,18 +161,26 @@ function relativeToRoot(realRoot: string, filePath: string): string | null {
   return relative && !relative.startsWith("../") && !path.isAbsolute(relative) ? relative : null;
 }
 
+/**
+ * Windows 的临时目录可能返回 8.3 短路径，而 fs.realpath 返回长路径；
+ * 两者直接做 path.relative 会把合法的外挂字幕误判为根目录之外。
+ * 统一先取真实路径，失败才退回绝对路径。
+ */
+async function canonicalPath(filePath: string): Promise<string> {
+  try {
+    return await fsp.realpath(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
 /** 生成可展示的字幕轨清单；探测失败不抛异常。 */
 export async function listSubtitleTracks(
   videoPath: string,
   mediaRoot: string,
 ): Promise<SubtitleTrackList> {
   const tools = await detectEmbeddedSubtitleTools();
-  let realRoot: string;
-  try {
-    realRoot = await fsp.realpath(mediaRoot);
-  } catch {
-    realRoot = path.resolve(mediaRoot);
-  }
+  const realRoot = await canonicalPath(mediaRoot);
   const [probe, candidates] = await Promise.all([
     probeEmbeddedSubtitles(videoPath),
     findSubtitleCandidates(videoPath, { refresh: true }),
@@ -215,7 +223,7 @@ export async function listSubtitleTracks(
   }
 
   for (const candidate of candidates) {
-    const relativePath = relativeToRoot(realRoot, candidate.path);
+    const relativePath = relativeToRoot(realRoot, await canonicalPath(candidate.path));
     if (!relativePath) continue;
     const appSupported = candidate.format !== "smi" && candidate.format !== "sub";
     tracks.push({
@@ -278,12 +286,14 @@ export async function resolveSubtitleTrack(
   const relativePath = decodeExternalTrackId(trackId);
   if (!relativePath) return null;
   const candidates = await findSubtitleCandidates(videoPath, { refresh: true });
-  let realRoot: string;
-  try {
-    realRoot = await fsp.realpath(mediaRoot);
-  } catch {
-    return null;
-  }
-  const candidate = candidates.find((item) => relativeToRoot(realRoot, item.path) === relativePath);
+  const realRoot = await canonicalPath(mediaRoot);
+  const candidate = (
+    await Promise.all(
+      candidates.map(async (item) => ({
+        item,
+        relative: relativeToRoot(realRoot, await canonicalPath(item.path)),
+      })),
+    )
+  ).find((entry) => entry.relative === relativePath)?.item;
   return candidate ? { source: "external", candidate, relativePath } : null;
 }
