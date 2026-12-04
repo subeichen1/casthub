@@ -24,6 +24,8 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - name: Install dependencies (locked)
         run: cd server && npm ci
+      - name: Ensure SQLite optional dependency
+        run: cd server && npm install --no-save better-sqlite3@13.2.0
       - name: Type check, lint and build
         run: cd server && npm run typecheck && npm run lint && npm run build
       - name: Dependency audit (production + dev)

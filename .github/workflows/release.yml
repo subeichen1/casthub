@@ -48,6 +48,8 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - name: Install dependencies
         run: cd server; npm ci
+      - name: Ensure SQLite optional dependency
+        run: cd server; npm install --no-save better-sqlite3@13.2.0
       - name: Typecheck
         run: cd server; npm run typecheck
       - name: Lint
