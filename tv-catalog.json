@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-04T07:28:19.405Z",
+  "generatedAt": "2026-12-04T16:34:20.172Z",
   "mirrors": [],
   "apps": {
     "casthub": {
@@ -18,26 +18,26 @@
     },
     "aerial": {
       "repo": "pengchujin/aerial-tv",
-      "tag_name": "v2.23",
-      "published_at": "2026-12-02T07:39:43Z",
+      "tag_name": "v2.24",
+      "published_at": "2026-12-04T09:02:26Z",
       "assets": [
         {
           "name": "aerial-guard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.23/aerial-guard.apk",
-          "size": 3248358,
-          "digest": "sha256:e3fc02938dc5ef5e5c2ac05252d1213d4f3c12e4564fb55b58e111aef1543d9e"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.24/aerial-guard.apk",
+          "size": 3248304,
+          "digest": "sha256:db62868db59782751f18757bdb7fe892e2b9047739bdd2c1387d05a015341e8e"
         },
         {
           "name": "aerial-lite.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.23/aerial-lite.apk",
-          "size": 1013635,
-          "digest": "sha256:e1edf7e75fa2bbe0cc9f8b40d6f1fda47f71f9809368b109964603e85d703fb3"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.24/aerial-lite.apk",
+          "size": 1013911,
+          "digest": "sha256:3db1e4431d8bfe6d2a785d7508b988359817423ddf5d41fde9d6b280be3d3979"
         },
         {
           "name": "aerial-standard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.23/aerial-standard.apk",
-          "size": 3248376,
-          "digest": "sha256:93ab0aed0d188127dc543ec06d23a013a421604c5d1115ff0b79b671987debfe"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.24/aerial-standard.apk",
+          "size": 3248449,
+          "digest": "sha256:5953790c1d10f324e3d57749fdd0c4cc6694708cecafc409c6f3296afc278af3"
         }
       ]
     },
