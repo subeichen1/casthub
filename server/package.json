@@ -60,7 +60,6 @@
     "appId": "io.casthub.app",
     "productName": "CastHub",
     "npmRebuild": false,
-    "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "release"
     },
