@@ -14,6 +14,8 @@ const MODEL_NUMBER = process.env.FAKE_DLNA_MODEL_NUMBER ?? "";
 const UDN = "uuid:" + randomUUID();
 const DURATION_MS = Number(process.env.FAKE_DLNA_DURATION_MS ?? 60000);
 const AUTO_STOP = process.env.FAKE_DLNA_AUTO_STOP === "1";
+// 模拟“接受 Play 指令但始终不进入 PLAYING”的电视，用于验证投屏启动超时兜底。
+const IGNORE_PLAY = process.env.FAKE_DLNA_IGNORE_PLAY === "1";
 const AV_TRANSPORT = "urn:schemas-upnp-org:service:AVTransport:1";
 const RENDERING_CONTROL = "urn:schemas-upnp-org:service:RenderingControl:1";
 
@@ -324,8 +326,10 @@ async function handleSoap(req, res) {
     }
     if (action === "Play") {
       settlePosition();
-      transportState = "PLAYING";
-      lastTick = Date.now();
+      if (!IGNORE_PLAY) {
+        transportState = "PLAYING";
+        lastTick = Date.now();
+      }
       sendXml(res, 200, soapResponse(action, { Speed: "1" }));
       return;
     }

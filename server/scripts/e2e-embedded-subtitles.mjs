@@ -543,6 +543,60 @@ async function main() {
   assert(cacheFiles.some((name) => name.endsWith(".srt")), "缓存目录存在 SRT");
   assert(cacheFiles.some((name) => name.includes(".nosubs.") && name.endsWith(".mp4")), "缓存目录存在去字幕副本");
 
+  console.log("== 集成 4b：显式选择内嵌文本字幕 → 服务器抽取 ==");
+  await castAndWait(client, fake, device, "server-embedded.mp4", { subtitleMode: "auto", subtitleTrack: "embedded:2" }, "显式内嵌字幕");
+  const explicitEmbeddedCount = await fake.waitFor(/^SUBTITLE_URL_COUNT /, 5000, "显式内嵌字幕数量");
+  assertCount(explicitEmbeddedCount, 1, "显式内嵌");
+  const explicitEmbeddedDidlLine = await fake.waitFor(/^DIDL_RECEIVED /, 5000, "显式内嵌 DIDL");
+  const explicitEmbeddedDidl = explicitEmbeddedDidlLine.replace(/^DIDL_RECEIVED /, "");
+  assert(explicitEmbeddedDidl.includes("/api/embedded-subtitle?"), "显式内嵌使用 /api/embedded-subtitle");
+  const explicitEmbeddedProbe = await fake.waitFor(/^MEDIA_PROBE 206 /, 5000, "显式内嵌媒体探测");
+  assert(explicitEmbeddedProbe.includes("/api/embedded-media?"), "显式内嵌使用去字幕副本");
+  const explicitEmbeddedText = await fake.waitFor(/^SUBTITLE_TEXT \[0\] /, 5000, "显式内嵌字幕文本");
+  assert(explicitEmbeddedText.includes("内嵌字幕测试"), "显式内嵌字幕内容正确");
+
+  console.log("== 集成 4c：显式选择外挂字幕 → 签名外挂 URL ==");
+  const externalTrackId = "external:" + Buffer.from("server-external.srt", "utf8").toString("base64url");
+  await castAndWait(client, fake, device, "server-external.mp4", { subtitleMode: "auto", subtitleTrack: externalTrackId }, "显式外挂字幕");
+  const explicitExternalCount = await fake.waitFor(/^SUBTITLE_URL_COUNT /, 5000, "显式外挂字幕数量");
+  assertCount(explicitExternalCount, 1, "显式外挂");
+  const explicitExternalDidlLine = await fake.waitFor(/^DIDL_RECEIVED /, 5000, "显式外挂 DIDL");
+  const explicitExternalDidl = explicitExternalDidlLine.replace(/^DIDL_RECEIVED /, "");
+  assert(explicitExternalDidl.includes("/api/subtitle?"), "显式外挂使用 /api/subtitle");
+  assert(!explicitExternalDidl.includes("/api/embedded-subtitle?"), "显式外挂不误用 embedded-subtitle");
+  const explicitExternalGet = await fake.waitFor(/^SUBTITLE_GET \[0\] 200 /, 5000, "显式外挂字幕 GET");
+  assert(explicitExternalGet.includes("application/x-subrip"), "显式外挂字幕 Content-Type 正确");
+  const explicitExternalText = await fake.waitFor(/^SUBTITLE_TEXT \[0\] /, 5000, "显式外挂字幕文本");
+  assert(explicitExternalText.includes("服务器回退外挂"), "显式外挂字幕内容正确");
+
+  console.log("== 集成 4c-2：显式外挂 + 内嵌轨 → 去字幕副本 + 外挂一条 ==");
+  const embeddedExternalTrackId = "external:" + Buffer.from("auto-embedded.srt", "utf8").toString("base64url");
+  await castAndWait(
+    client,
+    fake,
+    device,
+    "auto-embedded.mp4",
+    { subtitleMode: "auto", subtitleTrack: embeddedExternalTrackId },
+    "显式外挂去重"
+  );
+  const dedupCount = await fake.waitFor(/^SUBTITLE_URL_COUNT /, 5000, "显式外挂去重字幕数量");
+  assertCount(dedupCount, 1, "显式外挂去重");
+  const dedupDidlLine = await fake.waitFor(/^DIDL_RECEIVED /, 5000, "显式外挂去重 DIDL");
+  const dedupDidl = dedupDidlLine.replace(/^DIDL_RECEIVED /, "");
+  assert(didlResUrl(dedupDidl).includes("/api/embedded-media?"), "显式外挂去重使用去字幕副本");
+  assert(didlSubtitleUrl(dedupDidl)?.includes("/api/embedded-subtitle?"), "显式外挂去重使用 embedded-subtitle");
+  assert(!dedupDidl.includes("/api/subtitle?"), "显式外挂去重不直接使用 /api/subtitle");
+  const dedupProbe = await fake.waitFor(/^MEDIA_PROBE 206 /, 5000, "显式外挂去重媒体探测");
+  assert(dedupProbe.includes("/api/embedded-media?"), "显式外挂去重探测去字幕副本");
+  const dedupText = await fake.waitFor(/^SUBTITLE_TEXT \[0\] /, 5000, "显式外挂去重字幕文本");
+  assert(dedupText.includes("不应发送的外挂"), "显式外挂去重后仍是外挂字幕内容");
+
+  console.log("== 集成 4d：显式选择图片字幕 → 明确错误且不投屏 ==");
+  const explicitBitmapError = await castExpectError(
+    client, fake, device, "server-bitmap.mp4", { subtitleMode: "auto", subtitleTrack: "embedded:2" }, "显式图片字幕"
+  );
+  assert.ok(explicitBitmapError.message.includes("图片字幕"), "显式图片字幕错误包含图片字幕说明");
+
   console.log("== 集成 5：/api/embedded-* Range、签名、过期、篡改与路径穿越 ==");
   const rangeRes = await fetch(serverMediaUrl, { headers: { Range: "bytes=0-9" } });
   assert.equal(rangeRes.status, 206, "embedded-media Range 返回 206");
@@ -605,13 +659,13 @@ async function main() {
   assert(offProbeLine.includes("subtitles=0"), "off 媒体 URL 带 subtitles=0");
   assert(!fake.lines.some((line) => line.startsWith("SUBTITLE_GET")), "off 未请求字幕");
 
-  console.log("== 集成 9：非法模式与非法轨道索引 ==");
+  console.log("== 集成 9：非法模式与非法轨道标识 ==");
   const invalidMode = await castExpectError(client, fake, device, "off.mp4", { subtitleMode: "bogus" }, "非法模式");
   assert.equal(invalidMode.message, "未知字幕模式", "非法模式错误文本");
   const invalidTrack = await castExpectError(
     client, fake, device, "server-embedded.mp4", { subtitleMode: "server", subtitleTrack: "abc" }, "非法轨道"
   );
-  assert.equal(invalidTrack.message, "字幕轨索引非法", "非法轨道错误文本");
+  assert.equal(invalidTrack.message, "字幕轨标识非法", "非法轨道错误文本");
 
   client.close();
   await stopHub(server);

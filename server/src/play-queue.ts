@@ -1,9 +1,15 @@
 // DLNA 服务器端播放队列（设备无关；不依赖 ws，也不直接依赖 DlnaService）
 import type { TvState, TvStatusPayload } from "./types";
 
+export type QueueSubtitleMode = "auto" | "server" | "off";
+
 export interface QueueItem {
   path: string;
   name: string;
+  /** 队列项自己的字幕选择；自动连播沿用该选择，而不是重新按默认值猜测。 */
+  subtitleMode?: QueueSubtitleMode;
+  /** 字幕轨 ID（embedded:<streamIndex> / external:<base64url>）；省略表示自动。 */
+  subtitleTrack?: string;
 }
 
 export type QueueState = "idle" | "playing" | "switching" | "paused" | "completed";
@@ -86,7 +92,12 @@ export class PlayQueue {
     if (q.items.length >= MAX_QUEUE_ITEMS) {
       throw new Error(`队列最多 ${MAX_QUEUE_ITEMS} 项`);
     }
-    q.items.push({ path: item.path, name: item.name });
+    q.items.push({
+      path: item.path,
+      name: item.name,
+      ...(item.subtitleMode ? { subtitleMode: item.subtitleMode } : {}),
+      ...(item.subtitleTrack ? { subtitleTrack: item.subtitleTrack } : {}),
+    });
     // 已完成队列追加新项后，下一次“继续队列”应从新项开始，而不是重播最后一项。
     if (q.state === "completed") {
       q.currentIndex = q.items.length - 1;

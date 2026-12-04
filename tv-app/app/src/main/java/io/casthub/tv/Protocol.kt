@@ -49,9 +49,21 @@ object Protocol {
     }
 }
 
+/** 字幕选择：由中枢在投屏前确定，随播放指令一起下发。 */
+data class PlaySubtitle(
+    val source: String,
+    val url: String = "",
+    val mimeType: String = "",
+    val language: String = "",
+    val title: String = "",
+    val codec: String = "",
+    val streamIndex: Int = -1
+)
+
 /** 中枢下发的一条播放指令。 */
 data class PlayCommand(
     val url: String,
     val title: String,
-    val mimeType: String
+    val mimeType: String,
+    val subtitle: PlaySubtitle? = null
 )

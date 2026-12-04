@@ -90,6 +90,9 @@
     .device .meta .device-actions button { padding: 4px 7px; font-size: 11px; }
     .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--red); margin-right: 5px; }
     .dot.online { background: var(--green); }
+    .dot.casting { background: var(--cyan); }
+    .dot.casting.offline { background: #f59e0b; }
+    .dot.invalid { background: #f59e0b; }
     .empty { color: var(--muted); font-size: 13px; padding: 12px 0; text-align: center; }
     .breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); margin-bottom: 10px; }
     .breadcrumb a { color: var(--cyan); cursor: pointer; text-decoration: none; }
@@ -293,6 +296,57 @@
     .auth-card h2 { margin: 0 0 8px; color: #cbd5e1; font-size: 18px; }
     .auth-card p { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 0 0 14px; }
     .auth-error { color: #fca5a5; font-size: 12px; min-height: 18px; margin-top: 8px; }
+    .subtitle-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(8, 15, 28, 0.84);
+      backdrop-filter: blur(5px);
+    }
+    .subtitle-modal[hidden] { display: none; }
+    .subtitle-modal-card {
+      width: min(560px, calc(100vw - 40px));
+      max-height: min(80vh, 640px);
+      overflow: auto;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 22px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+    }
+    .subtitle-modal-card h2 { margin: 0 0 6px; color: #cbd5e1; font-size: 18px; }
+    .subtitle-modal-file { color: var(--cyan); font-size: 13px; line-height: 1.5; word-break: break-all; margin-bottom: 4px; }
+    .subtitle-options { display: flex; flex-direction: column; gap: 8px; margin: 14px 0 4px; }
+    .subtitle-option {
+      display: flex;
+      gap: 9px;
+      align-items: flex-start;
+      padding: 9px 10px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: var(--panel-2);
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .subtitle-option input { margin-top: 2px; accent-color: var(--blue); }
+    .subtitle-option .detail { display: block; color: var(--muted); font-size: 11px; line-height: 1.5; margin-top: 3px; }
+    .subtitle-option.disabled { opacity: 0.55; cursor: not-allowed; }
+    .subtitle-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+    .dlna-options select {
+      margin-left: auto;
+      max-width: 62%;
+      background: #0d1728;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 6px 8px;
+      font-size: 12px;
+      outline: none;
+    }
     @media (max-width: 1200px) {
       .layout { grid-template-columns: 1fr; }
       .file-list { max-height: 420px; }
@@ -467,14 +521,14 @@
         <div id="volumeHint" class="hint" hidden>该设备不支持音量控制</div>
       </div>
       <div id="dlnaOptions" class="dlna-options" hidden>
-        <label>字幕模式
+        <label>默认字幕模式
           <select id="dlnaSubtitleMode">
             <option value="auto" selected>自动（电视优先，ASS 转服务器）</option>
             <option value="server">服务器字幕（需 ffmpeg）</option>
             <option value="off">关闭</option>
           </select>
         </label>
-        <div class="hint">自动：电视可读的内嵌字幕（如 MP4 mov_text / SRT）直接显示，避免再发外挂造成双层；检测到 MKV 内嵌 ASS/SSA 时自动改用服务器字幕，首次需用 ffmpeg 抽取字幕并生成去字幕副本，可能等待。图片字幕（PGS/VobSub）不支持服务器模式，硬字幕无法检测。DLNA 字幕支持因厂商而异，不保证显示。</div>
+        <div class="hint">视频有可选字幕轨时会先弹出“选择字幕”；这里仅作为没有字幕轨或选择“自动”时的兜底策略。自动：电视可读的内嵌字幕（如 MP4 mov_text / SRT）直接显示；MKV 内嵌 ASS/SSA 可能改用服务器字幕（需 ffmpeg，首次抽取需等待）。图片字幕（PGS/VobSub）不能用于 DLNA，DLNA 字幕支持也因厂商而异。</div>
       </div>
       <div class="hint">拖进度条松开后发送 seek；遥控器确认键也可播放/暂停，左右键 ±10 秒。</div>
     </section>
@@ -513,6 +567,32 @@
     </div>
   </main>
 
+  <div id="subtitleDialog" class="subtitle-modal" hidden>
+    <div class="subtitle-modal-card" role="dialog" aria-modal="true" aria-labelledby="subtitleDialogTitle">
+      <h2 id="subtitleDialogTitle">选择字幕</h2>
+      <div id="subtitleDialogFile" class="subtitle-modal-file"></div>
+      <div id="subtitleDialogList" class="subtitle-options"></div>
+      <div id="subtitleDialogHint" class="hint"></div>
+      <div class="subtitle-modal-actions">
+        <button id="subtitleDialogCancel" class="secondary" type="button">取消</button>
+        <button id="subtitleDialogCast" type="button" disabled>开始投屏</button>
+      </div>
+    </div>
+  </div>
+  <div id="pairingDialog" class="subtitle-modal" hidden>
+    <div class="subtitle-modal-card" role="dialog" aria-modal="true" aria-labelledby="pairingDialogTitle">
+      <h2 id="pairingDialogTitle">重新配对</h2>
+      <div id="pairingDialogDevice" class="subtitle-modal-file"></div>
+      <div class="form-row" style="margin-top:14px">
+        <input id="pairingDialogToken" type="password" placeholder="电视当前显示的 6-8 位配对码" maxlength="8" inputmode="numeric" autocomplete="one-time-code" />
+      </div>
+      <div id="pairingDialogHint" class="hint"></div>
+      <div class="subtitle-modal-actions">
+        <button id="pairingDialogCancel" class="secondary" type="button">取消</button>
+        <button id="pairingDialogSubmit" type="button">重新配对</button>
+      </div>
+    </div>
+  </div>
   <div id="toast"></div>
   <script src="/app.js"></script>
 </body>

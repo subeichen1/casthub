@@ -305,6 +305,16 @@ async function main() {
     "设备不存在",
     "队列拒绝未知设备",
   );
+  await expectQueueError(
+    { type: "queueAdd", deviceId: device.id, path: names[0], subtitleMode: "bogus" },
+    "未知字幕模式",
+    "队列拒绝非法字幕模式",
+  );
+  await expectQueueError(
+    { type: "queueAdd", deviceId: device.id, path: names[0], subtitleTrack: "abc" },
+    "字幕轨标识非法",
+    "队列拒绝非法字幕轨",
+  );
   assert(client.messages.filter((m) => m.type === "queue").length === 0, "非法 queueAdd 均未创建队列");
   fake.lines.length = 0;
   client.messages.length = 0;
@@ -328,11 +338,12 @@ async function main() {
   assert(countLines(fake.lines, "SUBTITLE_URL_COUNT 1") === 1, "第一项只输出一条字幕 URL");
 
   console.log("[5/8] 播放中追加 B/C，顺序正确且不打断 A ...");
-  client.send({ type: "queueAdd", deviceId: device.id, path: names[1] });
+  client.send({ type: "queueAdd", deviceId: device.id, path: names[1], subtitleMode: "off" });
   await waitQueue(client, device.id, (q) => q.items.length === 2, 5000, "第二项入队");
   client.send({ type: "queueAdd", deviceId: device.id, path: names[2] });
   const three = await waitQueue(client, device.id, (q) => q.items.length === 3, 5000, "第三项入队");
   assert(three.queue.items.map((item) => item.name).join(",") === names.join(","), "队列顺序为 A,B,C");
+  assert(three.queue.items[1].subtitleMode === "off", "队列项保留 subtitleMode=off");
   assert(three.queue.currentIndex === 0, "追加 B/C 不打断当前 A");
   assert(countLines(fake.lines, "DIDL_RECEIVED ") === 1, "追加队列没有触发额外投屏");
 
@@ -346,6 +357,10 @@ async function main() {
   );
   assert(secondPlaying.queue.currentIndex === 1, "第一项自然结束后 currentIndex=1");
   await waitUnitCount(fake.lines, "DIDL_RECEIVED ", 2);
+  const bDidl = fake.lines.find((line) => line.startsWith("DIDL_RECEIVED ") && line.includes(names[1]));
+  assert(!!bDidl, "第二项 DIDL 已送达");
+  assert(bDidl.includes("subtitles=0"), "队列第二项沿用 subtitleMode=off（媒体 URL 带 subtitles=0）");
+  assert(countLines(fake.lines, "SUBTITLE_URL_COUNT 1") === 1, "队列第二项关闭字幕后不输出字幕 URL");
   const thirdPlaying = await waitQueue(
     client,
     device.id,

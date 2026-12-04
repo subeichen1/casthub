@@ -16,6 +16,18 @@ const MAX_DEVICE_NAME_LENGTH = 64;
 const MAX_DEVICE_STORE_BYTES = 512 * 1024;
 export const PROTOCOL_VERSION = 1;
 
+/** 随 play 指令下发给电视端的字幕选择。 */
+export interface DevicePlaySubtitle {
+  /** embedded：由电视从视频内嵌轨中选择；external：加载 url；off：禁用字幕。 */
+  source: "embedded" | "external" | "off";
+  url?: string;
+  mimeType?: string;
+  language?: string;
+  title?: string;
+  codec?: string | null;
+  streamIndex?: number;
+}
+
 function rawDataLength(data: RawData): number {
   if (Array.isArray(data)) return data.reduce((sum, part) => sum + part.length, 0);
   if (data instanceof ArrayBuffer) return data.byteLength;
@@ -71,7 +83,8 @@ function toView(device: Device): DeviceView {
     online: device.online,
     type: "casthub",
     deviceName: device.deviceName,
-    volume: null
+    volume: null,
+    pairingInvalid: device.fatalTokenError
   };
 }
 
@@ -118,25 +131,7 @@ export class DeviceManager {
     if (!/^\d{6,8}$/.test(token)) throw new Error("配对码必须是 6-8 位数字");
     const existing = Array.from(this.devices.values()).find((d) => d.address === address);
     if (existing) {
-      const tokenChanged = existing.token !== token;
-      existing.token = token;
-      existing.removed = false;
-      existing.fatalTokenError = false;
-      existing.reconnectDelay = INITIAL_RECONNECT_MS;
-      if (tokenChanged && existing.ws) {
-        existing.online = false;
-        existing.ws.removeAllListeners();
-        try {
-          existing.ws.close(1000, "token changed");
-        } catch {
-          // ignore
-        }
-        existing.ws = null;
-        this.clearHeartbeat(existing);
-      }
-      this.savePersistedDevices();
-      this.connect(existing);
-      this.emitDevices();
+      this.applyToken(existing, token, false);
       return toView(existing);
     }
     if (this.devices.size >= MAX_DEVICES) {
@@ -178,6 +173,18 @@ export class DeviceManager {
     return true;
   }
 
+  /**
+   * 只更新某个已配对设备的配对码，并用新码立即重连。
+   * 设备 id、播放历史与队列都保留；用于电视端重新生成配对码后，无需删除设备重新添加。
+   */
+  updateToken(id: string, token: string): DeviceView | null {
+    const device = this.devices.get(id);
+    if (!device || device.removed) return null;
+    if (!/^\d{6,8}$/.test(token)) throw new Error("配对码必须是 6-8 位数字");
+    this.applyToken(device, token, true);
+    return toView(device);
+  }
+
   /** 立即重连指定离线设备；用于电视端已打开但连接卡住、一直显示离线的情况。 */
   reconnect(id: string): boolean {
     const device = this.devices.get(id);
@@ -201,8 +208,14 @@ export class DeviceManager {
     return count;
   }
 
-  sendPlay(id: string, url: string, title: string, mimeType: string): boolean {
-    return this.send(id, { type: "play", url, title, mimeType });
+  sendPlay(
+    id: string,
+    url: string,
+    title: string,
+    mimeType: string,
+    subtitle?: DevicePlaySubtitle,
+  ): boolean {
+    return this.send(id, { type: "play", url, title, mimeType, ...(subtitle ? { subtitle } : {}) });
   }
 
   control(id: string, action: ControlAction, positionMs?: number): boolean {
@@ -244,6 +257,18 @@ export class DeviceManager {
       clearTimeout(device.helloTimer);
       device.helloTimer = null;
     }
+  }
+
+  /** 应用配对码；地址不变时复用设备记录，按需重建连接。 */
+  private applyToken(device: Device, token: string, forceReconnect: boolean): void {
+    if (forceReconnect || device.token !== token) this.resetConnection(device);
+    device.token = token;
+    device.removed = false;
+    device.fatalTokenError = false;
+    device.reconnectDelay = INITIAL_RECONNECT_MS;
+    this.savePersistedDevices();
+    this.connect(device);
+    this.emitDevices();
   }
 
   private resetConnection(device: Device): void {

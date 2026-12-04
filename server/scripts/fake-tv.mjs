@@ -9,6 +9,8 @@ const PORT = Number(process.env.FAKE_TV_PORT ?? process.argv[2] ?? 9417);
 const TOKEN = process.env.FAKE_TV_TOKEN ?? process.argv[3] ?? "123456";
 const NAME = process.env.FAKE_TV_NAME ?? "Fake TV";
 const SKIP_PROBE = process.env.FAKE_TV_SKIP_PROBE === "1";
+// 模拟真实电视 ExoPlayer 启动瞬间先上报一次 idle，再进入 playing（用于回归“投屏中”卡片被误清）。
+const PLAY_IDLE = process.env.FAKE_TV_PLAY_IDLE === "1";
 // 前 N 个连接只接受 TCP/WS 握手、不响应任何消息，用于复现“电视已打开但连接卡死、控制台一直离线”。
 const STALL_CONNECTIONS = Math.max(0, Number(process.env.FAKE_TV_STALL_CONNECTIONS ?? 0) || 0);
 
@@ -91,8 +93,14 @@ function probeRange(url) {
 async function handlePlay(msg) {
   const url = String(msg.url ?? "");
   log("PLAY_URL", url);
+  log("PLAY_SUBTITLE", JSON.stringify(msg.subtitle ?? null));
   durationMs = 60000;
   positionMs = 0;
+  if (PLAY_IDLE) {
+    state = "idle";
+    pushStatus();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
   if (!SKIP_PROBE) {
     try {
       const status = await probeRange(url);

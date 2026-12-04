@@ -29,7 +29,8 @@ class MainActivity : AppCompatActivity() {
         codeText = findViewById(R.id.codeText)
         statusText = findViewById(R.id.statusText)
 
-        pairingCode = savedInstanceState?.getString(KEY_CODE) ?: loadOrCreatePairingCode()
+        // 配对码以电视本地持久化记录为准；savedInstanceState 可能来自旧版本或旧配对码。
+        pairingCode = loadOrCreatePairingCode()
         startServer()
 
         findViewById<Button>(R.id.regenerateButton).setOnClickListener {
@@ -43,14 +44,28 @@ class MainActivity : AppCompatActivity() {
 
     private fun startServer() {
         codeText.text = pairingCode
-        statusText.text = "正在启动服务…"
-        wsServer = TvWsServer(applicationContext, pairingCode) { ready, message ->
-            runOnUiThread {
-                statusText.text = if (ready) "等待控制台连接（端口 9417）" else "服务启动失败：$message"
-            }
+        // MainActivity 可能被系统回收（投屏时 PlayerActivity 覆盖后），但 WS 服务必须继续运行，
+        // 否则电视会在投屏后立刻从控制台“离线”。优先复用进程内已有实例。
+        val existing = TvWsServer.instance
+        if (existing != null && existing.usesToken(pairingCode)) {
+            wsServer = existing
+            existing.updateServerStateListener(::applyServerState)
+            statusText.text = "等待控制台连接（端口 9417）"
+            refreshAddress()
+            return
         }
+        // 极少数情况下进程内服务仍按旧配对码监听，必须换用当前配对码重新启动。
+        if (existing != null) existing.stop()
+        statusText.text = "正在启动服务…"
+        wsServer = TvWsServer(applicationContext, pairingCode, ::applyServerState)
         wsServer?.start()
         refreshAddress()
+    }
+
+    private fun applyServerState(ready: Boolean, message: String) {
+        runOnUiThread {
+            statusText.text = if (ready) "等待控制台连接（端口 9417）" else "服务启动失败：$message"
+        }
     }
 
     private fun refreshAddress() {
@@ -68,10 +83,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        // 始终停止旧实例，避免配置变更重建时新实例 bind 9417 发生 EADDRINUSE；
-        // 配对码已持久化到 SharedPreferences，配置变更或重启后不会变化。
-        wsServer?.stop()
-        wsServer = null
+        // 只有用户主动退出界面（isFinishing）才停止服务。投屏时系统会回收处于后台的
+        // MainActivity，此时若 stop() 会让 9417 端口消失，造成“投屏后离线”；配置变更/系统回收
+        // 必须保留 TvWsServer.instance 供新 Activity 复用。配对码已持久化，重启后不会变化。
+        if (isFinishing) {
+            wsServer?.stop()
+            wsServer = null
+        } else {
+            // 服务要保留，但回调不能继续引用即将销毁的 Activity。
+            wsServer?.updateServerStateListener { _, _ -> }
+        }
         super.onDestroy()
     }
 

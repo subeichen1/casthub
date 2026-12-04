@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 设备配对持久化 E2E：添加设备 -> 重启中枢 -> 自动恢复并重连 -> 删除后记录同步清空。
+// 设备配对持久化 E2E：添加设备 -> 重启中枢 -> 自动恢复并重连 -> 电视换码后只输新码重新配对 -> 删除后记录同步清空。
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -194,14 +194,14 @@ async function main() {
   fs.mkdirSync(configDir, { recursive: true });
   console.log("测试 DATA_DIR:", dataRoot);
 
-  console.log("\n[1/6] 启动 fake-tv ...");
-  const fakeTv = startProcess("fake-tv", ["scripts/fake-tv.mjs"], {
+  console.log("\n[1/7] 启动 fake-tv ...");
+  let fakeTv = startProcess("fake-tv", ["scripts/fake-tv.mjs"], {
     cwd: SERVER_DIR,
     env: { ...process.env, FAKE_TV_PORT: String(TV_PORT), FAKE_TV_TOKEN: TOKEN, FAKE_TV_NAME: "Persist TV", FAKE_TV_SKIP_PROBE: "1" }
   });
   await fakeTv.waitFor(/LISTENING/, 10000, "fake-tv 监听");
 
-  console.log("\n[2/6] 第一次启动中枢并添加设备 ...");
+  console.log("\n[2/7] 第一次启动中枢并添加设备 ...");
   let server = startServer("server-1", HTTP_PORT, dataRoot, mediaDir, configDir);
   await waitForHttp(`http://127.0.0.1:${HTTP_PORT}/`);
   assert(server.lines.some((line) => line.includes("设备配对记录:") && line.includes("devices.json")), "启动日志包含配对记录路径");
@@ -244,7 +244,7 @@ async function main() {
   console1.close();
   await stopProcess(server);
 
-  console.log("\n[3/6] 重启中枢，验证自动加载与重连 ...");
+  console.log("\n[3/7] 重启中枢，验证自动加载与重连 ...");
   server = startServer("server-2", HTTP_PORT + 1, dataRoot, mediaDir, configDir);
   await waitForHttp(`http://127.0.0.1:${HTTP_PORT + 1}/`);
   const console2 = await ConsoleClient.connect(`ws://127.0.0.1:${HTTP_PORT + 1}/console?token=${CONSOLE_TOKEN}`);
@@ -256,14 +256,47 @@ async function main() {
   const online = await console2.waitFor((msg) => msg.type === "devices" && deviceList(msg).some((item) => item.id === firstDevice.id && item.online), 15000, "重启后自动重连");
   assert(deviceList(online)[0].online === true, "重启后无需重新配对，自动恢复在线");
 
-  console.log("\n[4/6] 删除设备，验证记录同步清理 ...");
+  console.log("\n[4/7] 电视端换码后只输入新配对码重新配对 ...");
+  const NEW_TOKEN = "778899";
+  await stopProcess(fakeTv);
+  fakeTv = startProcess("fake-tv-new-code", ["scripts/fake-tv.mjs"], {
+    cwd: SERVER_DIR,
+    env: { ...process.env, FAKE_TV_PORT: String(TV_PORT), FAKE_TV_TOKEN: NEW_TOKEN, FAKE_TV_NAME: "Persist TV", FAKE_TV_SKIP_PROBE: "1" }
+  });
+  await fakeTv.waitFor(/LISTENING/, 10000, "fake-tv 换码后监听");
+  const invalid = await console2.waitFor(
+    (msg) => msg.type === "devices" && deviceList(msg).some((item) => item.id === firstDevice.id && item.pairingInvalid === true),
+    15000,
+    "旧配对码失效状态"
+  );
+  const invalidDevice = deviceList(invalid).find((item) => item.id === firstDevice.id);
+  assert(invalidDevice.pairingInvalid === true, "旧配对码失效时设备标记 pairingInvalid");
+  assert(invalidDevice.online === false, "旧配对码失效时设备离线");
+
+  // 清空已收消息，避免 waitFor 命中换码前的旧在线状态。
+  console2.messages.length = 0;
+  console2.send({ type: "updateDeviceToken", id: firstDevice.id, token: NEW_TOKEN });
+  const repaired = await console2.waitFor(
+    (msg) => msg.type === "devices" && deviceList(msg).some((item) => item.id === firstDevice.id && item.online),
+    15000,
+    "新配对码重新上线"
+  );
+  const repairedDevice = deviceList(repaired).find((item) => item.id === firstDevice.id);
+  assert(repairedDevice.id === firstDevice.id, "重新配对后设备 id 保持不变");
+  assert(repairedDevice.online === true, "只输入新配对码后设备恢复在线");
+  assert(repairedDevice.pairingInvalid !== true, "重新配对后清除配对失效标记");
+  const savedAfterRepair = JSON.parse(fs.readFileSync(devicesFile, "utf8"));
+  assert(savedAfterRepair.devices.length === 1, "重新配对不会新增重复设备记录");
+  assert(savedAfterRepair.devices[0].token === NEW_TOKEN, "devices.json 已更新为新配对码");
+
+  console.log("\n[5/7] 删除设备，验证记录同步清理 ...");
   console2.send({ type: "removeDevice", id: firstDevice.id });
   await console2.waitFor((msg) => msg.type === "devices" && deviceList(msg).length === 0, 5000, "删除设备");
   const savedAfterRemove = JSON.parse(fs.readFileSync(devicesFile, "utf8"));
   assert(savedAfterRemove.devices.length === 0, "删除后 devices.json 不再保留该设备");
   console2.close();
 
-  console.log("\n[5/6] 再次重启，确认删除不会被恢复 ...");
+  console.log("\n[6/7] 再次重启，确认删除不会被恢复 ...");
   await stopProcess(server);
   server = startServer("server-3", HTTP_PORT + 2, dataRoot, mediaDir, configDir);
   await waitForHttp(`http://127.0.0.1:${HTTP_PORT + 2}/`);
@@ -272,7 +305,7 @@ async function main() {
   assert(deviceList(empty).length === 0, "删除设备后重启仍为空列表");
   console3.close();
 
-  console.log("\n[6/6] 清理 ...");
+  console.log("\n[7/7] 清理 ...");
   await stopProcess(server);
   await stopProcess(fakeTv);
   console.log("\n✅ E2E-DEVICE-PERSISTENCE 全部通过");

@@ -362,9 +362,17 @@ interface ActivePlayback {
   completed: boolean;
   lastState: TvState | null;
   lastSavedPositionMs: number | null;
+  /** 是否已经真正开始播放过（只有 playing 才置位）；用于区分启动瞬间的 idle 与播放结束的 idle。 */
+  started: boolean;
 }
 
 export type HistoryUpdate = "saved" | "cleared" | null;
+
+/** 当前投屏会话的只读快照，供控制台设备卡片显示“投屏中”。 */
+export interface ActivePlaybackView {
+  title: string;
+  state: TvState | null;
+}
 
 /** 把 tvStatus 流转换为持久化记录；负责 5s 节流、状态切换立即落盘与 95% 看完判定。 */
 export class HistoryRecorder {
@@ -386,6 +394,7 @@ export class HistoryRecorder {
       completed: false,
       lastState: null,
       lastSavedPositionMs: 0,
+      started: false,
     });
     this.lastWriteAt.delete(file.path);
     this.suppressed.delete(file.path);
@@ -393,6 +402,17 @@ export class HistoryRecorder {
 
   stopPlayback(deviceId: string): void {
     this.active.delete(deviceId);
+  }
+
+  /** 控制台设备卡片用：null 表示当前没有投屏会话。 */
+  getActiveView(deviceId: string): ActivePlaybackView | null {
+    const active = this.active.get(deviceId);
+    return active ? { title: active.name, state: active.lastState } : null;
+  }
+
+  /** 是否已经收到过真正的播放状态；启动阶段的瞬时 idle 不应结束投屏会话。 */
+  hasStarted(deviceId: string): boolean {
+    return this.active.get(deviceId)?.started === true;
   }
 
   /** 设备被移除时清理活动状态；不影响已持久化的历史记录。 */
@@ -417,12 +437,19 @@ export class HistoryRecorder {
       return null;
     }
 
+    if (status.state === "playing") active.started = true;
+    // 尚未真正开始播放时收到的 idle 只是播放器启动/探测状态，不能写进度或判定看完。
+    if (!active.started && status.state === "idle") {
+      active.lastState = status.state;
+      return null;
+    }
+
     const position = Math.max(0, Math.round(Number(status.positionMs) || 0));
     const duration = Math.max(0, Math.round(Number(status.durationMs) || 0));
     const existing = this.store.get(filePath);
     const now = this.now();
 
-    if (duration > 0 && position >= duration * 0.95) {
+    if (active.started && duration > 0 && position >= duration * 0.95) {
       const entry: HistoryEntry = {
         path: filePath,
         name: active.name,

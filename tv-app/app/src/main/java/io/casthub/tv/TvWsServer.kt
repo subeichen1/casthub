@@ -24,7 +24,7 @@ import javax.crypto.spec.PBEKeySpec
 class TvWsServer(
     private val context: Context,
     private val token: String,
-    private val onServerState: (Boolean, String) -> Unit = { _, _ -> }
+    onServerState: (Boolean, String) -> Unit = { _, _ -> }
 ) {
     interface PlayerController {
         fun pause()
@@ -50,6 +50,7 @@ class TvWsServer(
             private set
     }
 
+    private var serverStateListener: (Boolean, String) -> Unit = onServerState
     private val mainHandler = Handler(Looper.getMainLooper())
     private val authState = ConcurrentHashMap<WebSocket, Boolean>()
     private val connections = Collections.newSetFromMap(ConcurrentHashMap<WebSocket, Boolean>())
@@ -58,6 +59,14 @@ class TvWsServer(
     private val secureRandom = SecureRandom()
     private var server: InnerServer? = null
     private var controller: PlayerController? = null
+
+    /** MainActivity 重建时替换回调，避免继续引用已经销毁的旧 Activity。 */
+    fun updateServerStateListener(listener: (Boolean, String) -> Unit) {
+        serverStateListener = listener
+    }
+
+    /** 判断进程内复用的服务是否仍使用当前配对码。 */
+    fun usesToken(value: String): Boolean = token == value
 
     fun start() {
         if (server != null) return
@@ -68,7 +77,10 @@ class TvWsServer(
             inner.start()
         } catch (error: Exception) {
             Log.e(TAG, "WS 服务启动失败", error)
-            onServerState(false, error.message ?: "启动失败")
+            // 启动失败时不能让 MainActivity 复用这个未监听的实例，否则后续重试也不会真正启动服务。
+            server = null
+            if (instance === this) instance = null
+            serverStateListener(false, error.message ?: "启动失败")
         }
     }
 
@@ -145,7 +157,7 @@ class TvWsServer(
         override fun onStart() {
             Log.i(TAG, "WS_LISTENING ws://0.0.0.0:$PORT")
             setConnectionLostTimeout(CONNECTION_LOST_TIMEOUT_SECONDS)
-            mainHandler.post { onServerState(true, "ws://0.0.0.0:$PORT") }
+            mainHandler.post { serverStateListener(true, "ws://0.0.0.0:$PORT") }
         }
 
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake?) {
@@ -226,10 +238,25 @@ class TvWsServer(
 
             when (type) {
                 Protocol.TYPE_PLAY -> {
+                    val subtitleJson = json.optJSONObject("subtitle")
+                    val subtitle = if (subtitleJson == null) {
+                        null
+                    } else {
+                        PlaySubtitle(
+                            source = subtitleJson.optString("source", ""),
+                            url = subtitleJson.optString("url", ""),
+                            mimeType = subtitleJson.optString("mimeType", ""),
+                            language = subtitleJson.optString("language", ""),
+                            title = subtitleJson.optString("title", ""),
+                            codec = subtitleJson.optString("codec", ""),
+                            streamIndex = subtitleJson.optInt("streamIndex", -1)
+                        )
+                    }
                     val command = PlayCommand(
                         json.optString("url", ""),
                         json.optString("title", ""),
-                        json.optString("mimeType", "")
+                        json.optString("mimeType", ""),
+                        subtitle
                     )
                     if (!command.url.startsWith("http://") && !command.url.startsWith("https://")) {
                         sendSafe(conn, Protocol.error("BAD_URL", "只允许 http/https 媒体地址"))
@@ -239,8 +266,30 @@ class TvWsServer(
                         sendSafe(conn, Protocol.error("BAD_MESSAGE", "播放参数过长"))
                         return
                     }
+                    if (subtitle != null) {
+                        if (subtitle.source != "off" && subtitle.source != "external" && subtitle.source != "embedded") {
+                            sendSafe(conn, Protocol.error("BAD_MESSAGE", "未知字幕类型"))
+                            return
+                        }
+                        if (subtitle.url.length > 4096 || subtitle.language.length > 32 ||
+                            subtitle.title.length > 512 || subtitle.codec.length > 64 || subtitle.streamIndex < -1
+                        ) {
+                            sendSafe(conn, Protocol.error("BAD_MESSAGE", "字幕参数过长"))
+                            return
+                        }
+                        if (subtitle.source == "external") {
+                            if (!subtitle.url.startsWith("http://") && !subtitle.url.startsWith("https://")) {
+                                sendSafe(conn, Protocol.error("BAD_URL", "只允许 http/https 字幕地址"))
+                                return
+                            }
+                            if (subtitle.mimeType.isEmpty() || subtitle.mimeType.length > 128) {
+                                sendSafe(conn, Protocol.error("BAD_MESSAGE", "字幕类型无效"))
+                                return
+                            }
+                        }
+                    }
                     mainHandler.post {
-                        PlayerActivity.launch(context, command.url, command.title, command.mimeType)
+                        PlayerActivity.launch(context, command.url, command.title, command.mimeType, command.subtitle)
                     }
                 }
                 Protocol.TYPE_PAUSE -> mainHandler.post { controller?.pause() }
@@ -275,8 +324,16 @@ class TvWsServer(
         override fun onError(conn: WebSocket?, ex: Exception?) {
             Log.e(TAG, "WS 错误: ${ex?.message}")
             if (conn == null) {
-                // 异步 bind 失败不会抛到 start()，必须主动回传 UI。
-                mainHandler.post { onServerState(false, ex?.message ?: "WS 服务错误") }
+                // 异步 bind 失败不会抛到 start()，必须清理实例并回传 UI；
+                // 否则 MainActivity 会复用这个没有监听端口的实例，重试也无法真正启动服务。
+                val failedServer = this
+                mainHandler.post {
+                    if (server === failedServer) {
+                        server = null
+                        if (instance === this@TvWsServer) instance = null
+                    }
+                    serverStateListener(false, ex?.message ?: "WS 服务错误")
+                }
             }
         }
     }

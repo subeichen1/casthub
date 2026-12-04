@@ -15,9 +15,13 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 
@@ -28,13 +32,36 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
         private const val EXTRA_URL = "extra_url"
         private const val EXTRA_TITLE = "extra_title"
         private const val EXTRA_MIME = "extra_mime"
+        private const val EXTRA_SUBTITLE_SOURCE = "extra_subtitle_source"
+        private const val EXTRA_SUBTITLE_URL = "extra_subtitle_url"
+        private const val EXTRA_SUBTITLE_MIME = "extra_subtitle_mime"
+        private const val EXTRA_SUBTITLE_LANGUAGE = "extra_subtitle_language"
+        private const val EXTRA_SUBTITLE_TITLE = "extra_subtitle_title"
+        private const val EXTRA_SUBTITLE_CODEC = "extra_subtitle_codec"
+        private const val EXTRA_SUBTITLE_STREAM_INDEX = "extra_subtitle_stream_index"
+        private const val EXTERNAL_SUBTITLE_ID = "casthub-external-subtitle"
 
-        fun launch(context: Context, url: String, title: String, mimeType: String) {
+        fun launch(
+            context: Context,
+            url: String,
+            title: String,
+            mimeType: String,
+            subtitle: PlaySubtitle? = null
+        ) {
             val intent = Intent(context, PlayerActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 putExtra(EXTRA_URL, url)
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_MIME, mimeType)
+                if (subtitle != null) {
+                    putExtra(EXTRA_SUBTITLE_SOURCE, subtitle.source)
+                    putExtra(EXTRA_SUBTITLE_URL, subtitle.url)
+                    putExtra(EXTRA_SUBTITLE_MIME, subtitle.mimeType)
+                    putExtra(EXTRA_SUBTITLE_LANGUAGE, subtitle.language)
+                    putExtra(EXTRA_SUBTITLE_TITLE, subtitle.title)
+                    putExtra(EXTRA_SUBTITLE_CODEC, subtitle.codec)
+                    putExtra(EXTRA_SUBTITLE_STREAM_INDEX, subtitle.streamIndex)
+                }
             }
             context.startActivity(intent)
         }
@@ -42,6 +69,9 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
 
     private lateinit var playerView: PlayerView
     private lateinit var player: ExoPlayer
+    private var pendingSubtitle: PlaySubtitle? = null
+    private var embeddedSubtitleApplied = false
+    private var externalSubtitleApplied = false
     private val uiHandler = Handler(Looper.getMainLooper())
     private val statusTicker = object : Runnable {
         override fun run() {
@@ -106,6 +136,10 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
                 pushStatus("error")
                 finish()
             }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                applyPendingSubtitle(tracks)
+            }
         })
 
         loadMedia(intent)
@@ -138,11 +172,196 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
     private fun loadMedia(intent: Intent) {
         val url = intent.getStringExtra(EXTRA_URL) ?: return
         val mimeType = intent.getStringExtra(EXTRA_MIME) ?: ""
+        val subtitle = readSubtitle(intent)
+        pendingSubtitle = subtitle
+        embeddedSubtitleApplied = false
+        externalSubtitleApplied = false
+        resetSubtitleSelection()
+
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
         if (mimeType.isNotEmpty()) builder.setMimeType(mimeType)
+        if (subtitle != null && subtitle.source == "external" &&
+            subtitle.url.isNotEmpty() && subtitle.mimeType.isNotEmpty()
+        ) {
+            val configuration = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.url))
+                .setId(EXTERNAL_SUBTITLE_ID)
+                .setMimeType(subtitle.mimeType)
+                .setLanguage(subtitle.language.takeIf { it.isNotEmpty() })
+                .setLabel(subtitle.title.takeIf { it.isNotEmpty() })
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            builder.setSubtitleConfigurations(listOf(configuration))
+        }
         player.setMediaItem(builder.build())
+        if (subtitle != null && subtitle.source == "off") {
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+        }
         player.playWhenReady = true
         player.prepare()
+    }
+
+    private fun readSubtitle(intent: Intent): PlaySubtitle? {
+        val source = intent.getStringExtra(EXTRA_SUBTITLE_SOURCE) ?: return null
+        return PlaySubtitle(
+            source = source,
+            url = intent.getStringExtra(EXTRA_SUBTITLE_URL) ?: "",
+            mimeType = intent.getStringExtra(EXTRA_SUBTITLE_MIME) ?: "",
+            language = intent.getStringExtra(EXTRA_SUBTITLE_LANGUAGE) ?: "",
+            title = intent.getStringExtra(EXTRA_SUBTITLE_TITLE) ?: "",
+            codec = intent.getStringExtra(EXTRA_SUBTITLE_CODEC) ?: "",
+            streamIndex = intent.getIntExtra(EXTRA_SUBTITLE_STREAM_INDEX, -1)
+        )
+    }
+
+    private fun resetSubtitleSelection() {
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .build()
+    }
+
+    private fun applyPendingSubtitle(tracks: Tracks) {
+        when (pendingSubtitle?.source) {
+            "embedded" -> applyPendingEmbeddedSubtitle(tracks)
+            "external" -> applyPendingExternalSubtitle(tracks)
+        }
+    }
+
+    private fun textCandidates(tracks: Tracks): List<Pair<Tracks.Group, Int>> {
+        val candidates = mutableListOf<Pair<Tracks.Group, Int>>()
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_TEXT) continue
+            for (index in 0 until group.length) {
+                if (group.isTrackSupported(index)) candidates.add(group to index)
+            }
+        }
+        return candidates
+    }
+
+    private fun applyPendingEmbeddedSubtitle(tracks: Tracks) {
+        val subtitle = pendingSubtitle ?: return
+        if (embeddedSubtitleApplied) return
+
+        val candidates = textCandidates(tracks)
+        if (candidates.isEmpty()) return
+
+        // Media3 的 Format.id 不是 ffprobe 的 streamIndex（MP4 是容器 trackId，TS 文本轨甚至没有 id），
+        // 因此优先按标题/语言/编码匹配，streamIndex 只作为最后的快速匹配兜底。
+        val byTitle = if (subtitle.title.isNotEmpty()) {
+            candidates.firstOrNull { (group, index) ->
+                titleMatches(group.getTrackFormat(index), subtitle.title)
+            }
+        } else {
+            null
+        }
+        val byLanguage = if (subtitle.language.isNotEmpty()) {
+            candidates.firstOrNull { (group, index) ->
+                languageMatches(group.getTrackFormat(index), subtitle.language)
+            }
+        } else {
+            null
+        }
+        val byCodec = if (subtitle.codec.isNotEmpty()) {
+            candidates.firstOrNull { (group, index) ->
+                codecMatches(group.getTrackFormat(index), subtitle.codec)
+            }
+        } else {
+            null
+        }
+        val byStreamIndex = if (subtitle.streamIndex >= 0) {
+            candidates.firstOrNull { (group, index) ->
+                group.getTrackFormat(index).id?.toIntOrNull() == subtitle.streamIndex
+            }
+        } else {
+            null
+        }
+        val chosen = byTitle ?: byLanguage ?: byCodec ?: byStreamIndex
+            ?: candidates.singleOrNull()
+            ?: return
+
+        val (group, index) = chosen
+        applyTextOverride(group, index)
+        embeddedSubtitleApplied = true
+        Log.i(TAG, "已选择内嵌字幕轨: ${group.getTrackFormat(index).label ?: subtitle.streamIndex}")
+    }
+
+    private fun applyPendingExternalSubtitle(tracks: Tracks) {
+        val subtitle = pendingSubtitle ?: return
+        if (externalSubtitleApplied) return
+        val candidates = textCandidates(tracks)
+        val chosen = candidates.firstOrNull { (group, index) ->
+            group.getTrackFormat(index).id == EXTERNAL_SUBTITLE_ID
+        } ?: if (subtitle.title.isNotEmpty()) {
+            candidates.firstOrNull { (group, index) ->
+                titleMatches(group.getTrackFormat(index), subtitle.title)
+            }
+        } else {
+            null
+        }
+        if (chosen == null) return
+        val (group, index) = chosen
+        applyTextOverride(group, index)
+        externalSubtitleApplied = true
+        Log.i(TAG, "已选择外挂字幕轨: ${group.getTrackFormat(index).label ?: subtitle.title}")
+    }
+
+    private fun applyTextOverride(group: Tracks.Group, index: Int) {
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .addOverride(TrackSelectionOverride(group.mediaTrackGroup, index))
+            .build()
+    }
+
+    private fun titleMatches(format: androidx.media3.common.Format, wanted: String): Boolean {
+        val label = format.label ?: return false
+        return label.equals(wanted, ignoreCase = true) ||
+            label.contains(wanted, ignoreCase = true) ||
+            wanted.contains(label, ignoreCase = true)
+    }
+
+    private fun languageMatches(format: androidx.media3.common.Format, wanted: String): Boolean {
+        val actual = canonicalLanguage(format.language ?: return false)
+        val target = canonicalLanguage(wanted)
+        if (actual == target) return true
+        // 媒体只标了笼统的 zh 时，简体/繁体选择都视为匹配；具体 zh-Hans/zh-Hant 必须严格区分。
+        if (actual == "zh") return target == "zh-hans" || target == "zh-hant"
+        return false
+    }
+
+    private fun canonicalLanguage(code: String): String {
+        val normalized = code.lowercase().replace('_', '-')
+        return when {
+            normalized.startsWith("zh-hans") || normalized in setOf("zh-cn", "zh-sg", "chs") -> "zh-hans"
+            normalized.startsWith("zh-hant") || normalized in setOf("zh-tw", "zh-hk", "cht") -> "zh-hant"
+            normalized == "zh" || normalized in setOf("chi", "zho") -> "zh"
+            normalized.startsWith("en") || normalized == "eng" -> "en"
+            normalized.startsWith("ja") || normalized == "jpn" -> "ja"
+            normalized.startsWith("ko") || normalized == "kor" -> "ko"
+            normalized.startsWith("fr") || normalized in setOf("fre", "fra") -> "fr"
+            normalized.startsWith("de") || normalized in setOf("ger", "deu") -> "de"
+            normalized.startsWith("es") || normalized in setOf("spa") -> "es"
+            else -> normalized.substringBefore('-')
+        }
+    }
+
+    private fun codecMatches(format: androidx.media3.common.Format, codec: String): Boolean {
+        val mimeType = format.sampleMimeType ?: return false
+        return mimeType in mimeTypesForCodec(codec)
+    }
+
+    private fun mimeTypesForCodec(codec: String): Set<String> = when (codec.lowercase()) {
+        "subrip", "srt" -> setOf(MimeTypes.APPLICATION_SUBRIP)
+        "ass", "ssa" -> setOf(MimeTypes.TEXT_SSA)
+        "webvtt", "vtt" -> setOf(MimeTypes.TEXT_VTT, MimeTypes.APPLICATION_MP4VTT)
+        "hdmv_pgs_subtitle", "pgssub", "pgs" -> setOf(MimeTypes.APPLICATION_PGS)
+        "dvd_subtitle", "dvdsub", "vobsub", "dvb_subtitle", "dvbsub" ->
+            setOf(MimeTypes.APPLICATION_DVBSUBS)
+        "mov_text" -> setOf(MimeTypes.APPLICATION_TX3G)
+        "ttml" -> setOf(MimeTypes.APPLICATION_TTML)
+        else -> emptySet()
     }
 
     private fun pushStatus(state: String) {

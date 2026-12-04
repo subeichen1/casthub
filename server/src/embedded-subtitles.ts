@@ -5,7 +5,12 @@ import type { Dirent } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { TextDecoder } from "node:util";
-import { DEFAULT_PREFERRED_LANGUAGES, subtitleToSrt } from "./subtitles";
+import {
+  decodeSubtitleBuffer,
+  DEFAULT_PREFERRED_LANGUAGES,
+  subtitleToSrt,
+  type SubtitleFormat,
+} from "./subtitles";
 
 export type EmbeddedSubtitleKind = "text" | "bitmap" | "unknown";
 
@@ -44,6 +49,11 @@ export interface ExtractedSubtitle {
 
 export interface StrippedVideo {
   videoPath: string;
+  relativePath: string;
+}
+
+export interface MaterializedSubtitle {
+  srtPath: string;
   relativePath: string;
 }
 
@@ -97,6 +107,7 @@ const BITMAP_CODECS = new Set([
 const probeCache = new Map<string, { key: string; probe: EmbeddedSubtitleProbe }>();
 const extractionCache = new Map<string, Promise<ExtractedSubtitle>>();
 const strippedCache = new Map<string, Promise<StrippedVideo>>();
+const materializedCache = new Map<string, Promise<MaterializedSubtitle>>();
 const cleanupTimes = new Map<string, number>();
 const activeOutputs = new Set<string>();
 
@@ -557,7 +568,7 @@ export async function createSubtitleStrippedVideo(
   if (inflight) return inflight;
 
   const task = (async (): Promise<StrippedVideo> => {
-    const partPath = outputPath + "." + process.pid + "." + Date.now() + "." + Math.random().toString(16).slice(2) + ".part";
+    const partPath = outputPath + "." + process.pid + "." + Date.now() + "." + Math.random().toString(16).slice(2) + ".part" + extension;
     activeOutputs.add(outputPath);
     try {
       const ffmpegPath = options.ffmpegPath ?? toolPathFromEnv("FFMPEG_PATH", "ffmpeg");
@@ -603,6 +614,58 @@ export async function createSubtitleStrippedVideo(
     return await task;
   } finally {
     strippedCache.delete(outputPath);
+  }
+}
+
+/**
+ * 把外挂字幕统一转成缓存目录内的 UTF-8 SRT。
+ * 用于 DLNA 外挂字幕场景：需要同时提供一份“去内嵌字幕”的视频副本，
+ * 而 /api/embedded-subtitle 只接受缓存目录内的相对路径。
+ */
+export async function materializeExternalSubtitleToSrt(
+  subtitlePath: string,
+  format: SubtitleFormat,
+  options: { cacheDir: string; cacheKey?: string },
+): Promise<MaterializedSubtitle> {
+  const cacheDir = await ensureCacheDir(options.cacheDir);
+  const realPath = await fsp.realpath(path.resolve(subtitlePath));
+  const stat = await fsp.stat(realPath);
+  if (!stat.isFile()) throw new Error("外挂字幕不是文件");
+  if (stat.size > MAX_SUBTITLE_BYTES) throw new Error("外挂字幕文件过大");
+  const stem =
+    safeCacheStem(options.cacheKey) ??
+    hashText(realPath + "|" + stat.size + "|" + Math.trunc(stat.mtimeMs) + "|external-srt|" + format);
+  const outputPath = path.join(cacheDir, stem + ".external.srt");
+  if (await existingOutput(outputPath)) {
+    return { srtPath: outputPath, relativePath: cacheRelative(cacheDir, outputPath) };
+  }
+  const inflight = materializedCache.get(outputPath);
+  if (inflight) return inflight;
+
+  const task = (async (): Promise<MaterializedSubtitle> => {
+    const partPath = outputPath + "." + process.pid + "." + Date.now() + "." + Math.random().toString(16).slice(2) + ".part";
+    activeOutputs.add(outputPath);
+    try {
+      const buffer = await fsp.readFile(realPath);
+      const text = decodeSubtitleBuffer(buffer);
+      const srt = sanitizeExtractedSrt(subtitleToSrt(text, format));
+      if (!srt.trim()) throw new Error("外挂字幕内容为空");
+      await fsp.writeFile(partPath, srt, "utf8");
+      await fsp.rename(partPath, outputPath).catch(async (error) => {
+        if (await existingOutput(outputPath)) return;
+        throw error;
+      });
+      return { srtPath: outputPath, relativePath: cacheRelative(cacheDir, outputPath) };
+    } finally {
+      activeOutputs.delete(outputPath);
+      cleanupPart(partPath);
+    }
+  })();
+  materializedCache.set(outputPath, task);
+  try {
+    return await task;
+  } finally {
+    materializedCache.delete(outputPath);
   }
 }
 

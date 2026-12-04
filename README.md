@@ -13,13 +13,13 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Android%20TV%20%7C%20DLNA-0ea5e9" alt="Windows / Android TV / DLNA" />
 </p>
 
-CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控制台和 Android TV 客户端** 三部分组成。它可以把电脑上的本地视频直接投到电视播放，不需要数据线，不需要 U 盘，也不会上传云端。对于不能安装 App 的电视，CastHub 还提供 DLNA/UPnP 降级模式，尽可能覆盖更多家庭设备。内置电视助手可通过 ADB 一键安装官方 CastHub TV 电视端，也能管理 Aerial、红果短剧 TV、TVBox 等电视应用，并为 TCL / 雷鸟等品牌提供 U 盘与多屏互动安装指引；设备配对信息持久化，电视或 PC 重启后自动重连。
+CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控制台和 Android TV 客户端** 三部分组成。它可以把电脑上的本地视频直接投到电视播放，不需要数据线，不需要 U 盘，也不会上传云端。对于不能安装 App 的电视，CastHub 还提供 DLNA/UPnP 降级模式，尽可能覆盖更多家庭设备。内置电视助手可通过 ADB 一键安装官方 CastHub TV 电视端，也能管理 Aerial、红果短剧 TV、TVBox 等电视应用，并为 TCL / 雷鸟等品牌提供 U 盘与多屏互动安装指引；设备配对信息持久化，电视或 PC 重启后自动重连；投屏前可选择内嵌或外挂字幕（简中、繁中、英文等），配对码变化后只需输入电视当前显示的新码即可恢复原设备。
 
-**English** — CastHub is an open-source, self-hosted LAN casting tool that streams local videos from your PC to Android TV and DLNA-enabled TVs. No cables, USB drives, or cloud uploads required. It also includes the official CastHub TV receiver, an ADB-powered TV app assistant with TCL multiscreen guidance, persistent pairing, and DLNA subtitle handling.
+**English** — CastHub is an open-source, self-hosted LAN casting tool that streams local videos from your PC to Android TV and DLNA-enabled TVs. No cables, USB drives, or cloud uploads required. It also includes the official CastHub TV receiver, an ADB-powered TV app assistant with TCL multiscreen guidance, persistent pairing, subtitle-track selection before casting, and one-code re-pairing recovery.
 
 ![CastHub 浏览器控制台](docs/console-playing.png)
 
-> 当前版本：**v0.3.5**。主线投屏链路已通过自动化端到端测试；DLNA 是兼容性降级路径，具体限制见 [DLNA 兼容模式](#dlna-兼容模式降级)。
+> 当前版本：**v0.3.6**。主线投屏链路已通过自动化端到端测试；DLNA 是兼容性降级路径，具体限制见 [DLNA 兼容模式](#dlna-兼容模式降级)。
 
 ## 核心特性
 
@@ -27,6 +27,7 @@ CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控
 | --- | --- |
 | **本地投屏** | 浏览器控制台浏览媒体库，一键把视频投到电视；支持播放、暂停、拖动进度和停止。 |
 | **DLNA 兼容** | 电视装不了 App 时，自动发现并驱动电视自带的 DLNA/UPnP 播放器。 |
+| **字幕选择** | 投屏前可选择内嵌或外挂字幕（简中、繁中、英文等），APP 与 DLNA 会分别提示电视实际支持的轨道。 |
 | **播放历史** | 按文件路径保存播放位置；再次投同一文件默认续播，可从控制台管理历史。 |
 | **Windows 桌面端** | 免安装 portable 版，双击即用，可放 U 盘携带；支持同目录 `config.json`。 |
 | **Android TV 客户端** | Kotlin + Media3/ExoPlayer 原生播放，支持遥控器操作与 8 位安全配对码；配对信息持久化，电视/PC 重启后自动重连。 |
@@ -113,7 +114,7 @@ curl -fsSL https://github.com/subeichen1/casthub/releases/latest/download/instal
 
 控制台包含以下主要区域：
 
-- **设备**：输入电视显示的 `ws://<电视 IP>:9417` 和 8 位配对码，添加并查看设备在线状态；配对记录保存在 `data/devices.json`，PC 重启后自动恢复并重连；电视端配对码也保存在本地，电视重启后无需重新配对。离线时可点卡片上的「重连」，或点「刷新设备」重新扫描并重连所有离线电视；
+- **设备**：输入电视显示的 `ws://<电视 IP>:9417` 和 8 位配对码，添加并查看设备在线状态；投屏期间卡片改为显示「投屏中」，若投屏中电视掉线则显示「投屏中设备离线」；配对记录保存在 `data/devices.json`，PC 重启后自动恢复并重连；电视端配对码也保存在本地，电视重启后无需重新配对。离线时可点卡片上的「重连」，或点「刷新设备」重新扫描并重连所有离线电视；若电视端提示配对码已变化，卡片会显示「配对码已失效」，点「重新配对」只需输入电视当前显示的新配对码，设备、播放历史和队列都会保留；
 - **播放历史**：列出文件名、更新时间与进度百分比，可继续播放、从头播放、删除单条或清空全部；
 - **电视助手**：一键安装 CastHub 官方电视接收端，也能安装 Aerial 极简桌面（可一键还原）与红果短剧 TV、TVBox 等普通电视应用（见下文）；
 - **媒体库**：浏览 `MEDIA_DIR` 下的视频文件，显示文件名、类型与大小；自动识别 S01E02、第 3 集、EP4、- 05 等常见命名并显示集数徽标，长文件名可切换「完整名称」换行查看；有播放历史的文件默认从上次位置继续，并提供「从头」入口；
@@ -315,7 +316,7 @@ tv-app/app/build/outputs/apk/release/app-release.apk
 5. 在「媒体库」选择视频，点「投屏」；在「播放控制」拖动进度条可 seek，暂停/继续和停止即时生效。
 6. 遥控器操作：确认键播放/暂停，左右键 ±10 秒，返回键停止并回配对屏。
 
-首次配对成功后，PC 端会把地址和配对码保存到 `data/devices.json`，电视端也会保留同一个配对码；之后重启 CastHub 桌面端或电视端 App，会自动恢复连接，不需要重新输入。只有手动点击电视端「重新生成配对码（需重新配对）」或清除电视应用数据后，才需要重新配对。
+首次配对成功后，PC 端会把地址和配对码保存到 `data/devices.json`，电视端也会保留同一个配对码；之后重启 CastHub 桌面端或电视端 App，会自动恢复连接，不需要重新输入。只有手动点击电视端「重新生成配对码（需重新配对）」、清除电视应用数据，或从旧版本升级后首次重启电视，配对码才可能变化；此时控制台设备卡片会显示「配对码已失效」，点「重新配对」输入电视当前显示的新码即可，不需要删除设备或重新添加。
 
 ## 真机 / 模拟器验证清单
 
@@ -360,7 +361,7 @@ Samsung 场景还会在 `/media` 的 GET/HEAD 响应加 `CaptionInfo.sec: <完�
 
 ### 内嵌字幕与三种字幕模式
 
-控制台 DLNA 选项提供三种模式（默认 `auto`，仅 DLNA 设备使用）：
+控制台文件行的「投屏」会先探测该视频的内嵌/外挂字幕轨并弹出选择框（自动/关闭/具体轨道；简中、繁中、英语等按语言标签显示），选中的具体轨道优先于下方默认策略。DLNA 选项中的三种模式只作为没有选择具体轨道时的默认策略（默认 `auto`）：
 
 - **自动（电视优先，`auto`）**：先探测视频内嵌字幕。存在电视通常可读的内嵌字幕轨（如 MP4 `mov_text` / SRT）时，媒体 URL 带 `subtitles=0` 并让电视直接读取内嵌字幕，不再发外挂字幕，避免电视内嵌字幕和服务器外挂字幕叠成两层；检测到 MKV 内嵌 `ASS`/`SSA` 时，自动改用服务器字幕（抽取 UTF-8 SRT 并生成去字幕副本），因为不少电视的 DLNA 播放器会忽略这两种格式；服务器字幕失败时回退为电视直接渲染并提示。没有内嵌字幕轨时才回退到同目录外挂字幕。若 ffprobe 不可用，中枢会先回退到同目录外挂字幕；没有外挂字幕时才提示「无法检测内嵌字幕，请安装 ffmpeg/ffprobe，或改用服务器字幕模式」，视频仍可播放。控制台会记住上次选择的字幕模式。
 - **服务器字幕（`server`）**：中枢用 ffprobe 选择一条文本内嵌字幕（优先 default 非 forced、语言偏好、其他非 forced，最后 forced），用 ffmpeg 抽取 UTF-8 SRT，并生成仅含视频/音频、不重编码的去字幕副本；媒体 URL 指向副本，字幕 URL 指向 SRT。首次抽取或生成副本会等待，之后复用缓存。图片字幕（PGS/VobSub 等）不支持服务器模式，会明确报错且不投屏；无内嵌字幕轨时回退外挂字幕。服务器模式需要 ffmpeg 与 ffprobe，缺失时明确报错，不会降级为外挂。
@@ -368,13 +369,15 @@ Samsung 场景还会在 `/media` 的 GET/HEAD 响应加 `CaptionInfo.sec: <完�
 
 工具路径通过环境变量 `FFPROBE_PATH`（默认 `ffprobe`）与 `FFMPEG_PATH`（默认 `ffmpeg`）配置；启动日志会打印可用性。探测支持常见文本字幕编码（srt/subrip、ass/ssa、mov_text、webvtt 等）；硬字幕烧录在画面里，无法检测也无法关闭。内嵌字幕缓存位于 `data/cache/embedded-subtitles`（7 天未使用自动清理，不删正在生成的文件），首次服务器模式抽取会占用额外磁盘与时间。DLNA 电视对字幕的识别仍取决于厂商实现，不保证显示。
 
+投屏前选择具体字幕轨时：APP 由电视端 ExoPlayer 原生渲染内嵌文本轨（ASS/SSA/SRT/WebVTT/TTML/mov_text）；Media3 1.3.1 不支持 PGS/DVB/VobSub 等图片字幕，服务端会标记为 APP 不可选，显式选择会明确报错。外挂轨由中枢通过签名 URL 提供并统一为 `application/x-subrip`；DLNA 内嵌文本轨由中枢抽取 SRT，内嵌图片轨（PGS/VobSub 等）不可选并显示原因。字幕只在投屏开始时生效，播放中不能切换。
+
 ### 播放队列与自动连播（仅 DLNA）
 
 选中 DLNA 设备后，媒体库的每个视频行会出现「加入队列」按钮。队列为空时，第一次加入会作为第 1 项立即开始播放；队列已有内容时，新视频只追加到队尾，不打断当前播放，点击顺序就是播放顺序。右侧「播放队列」面板显示序号、文件名、当前项高亮以及「正在播放 2/5」等状态，提供「开始播放/继续队列」「移除」「清空」操作；当前播放项不允许移除，需先停止，清空时若正在播放会先停止再清空。
 
 自动连播完全由服务器执行，不依赖 PC 页面是否打开；PC 刷新或断开后队列继续播放。当前项自然结束后等待 `DLNA_AUTO_NEXT_DELAY_MS`（默认 1500ms，须为正整数，非法值按默认处理）自动播放下一项；最后一项结束后队列显示「队列已完成」，停在最后一项，不循环、不重复投最后一项。手动停止只停止当前播放并把队列置为暂停，保留队列，不会自动跳下一项；再次点「开始播放/继续队列」从当前项从头播放（第一项首次开始仍可沿用既有断点续播逻辑）。
 
-普通「投屏/从头」是单文件操作：如果该 DLNA 设备已有队列，会先清空队列再按原逻辑投屏，避免旧队列在后台继续跳。队列只保存在服务器进程内存中，服务重启后清空；队列项只保存媒体库相对路径和显示名，真正播放时才生成签名 URL。队列内每一项都独立走现有的 DLNA 字幕准备流程，仍然保证任何时刻最多只向电视输出一条字幕。
+普通「投屏/从头」是单文件操作：如果该 DLNA 设备已有队列，会先清空队列再按原逻辑投屏，避免旧队列在后台继续跳。队列只保存在服务器进程内存中，服务重启后清空；队列项保存媒体库相对路径、显示名以及入队时选择的字幕模式/字幕轨，真正播放时才生成签名 URL。队列内每一项都独立走现有的 DLNA 字幕准备流程，自动连播沿用该项入队时选择的字幕，仍然保证任何时刻最多只向电视输出一条字幕。
 
 ### 设备如何出现
 
@@ -583,11 +586,12 @@ npm install
 npm run build        # TypeScript 类型检查 + 编译到 dist/
 npm run typecheck    # 仅类型检查
 npm run e2e          # fake-tv + 中枢，完整 App 投屏流程
-npm run e2e-device-persistence # 设备配对持久化：重启后自动恢复并重连
+npm run e2e-device-persistence # 设备配对持久化：重启后自动恢复并重连、电视换码后只输新码重新配对
 node scripts/e2e-history.mjs # 播放历史 + 重启后续播流程
 node scripts/e2e-dlna.mjs   # fake-dlna + 中枢，DLNA 降级流程
 node --import tsx scripts/e2e-subtitles.mjs # 多格式字幕解析 + /api/subtitle + /media
 node --import tsx scripts/e2e-embedded-subtitles.mjs # 内嵌字幕三模式 + 缓存路由 + DLNA DIDL
+node --import tsx scripts/e2e-subtitle-tracks.mjs # 字幕轨清单 + getSubtitles + APP/DLNA 指定轨道
 npm run e2e-queue   # DLNA 播放队列 + 自动连播 + 停止/清空
 npm run e2e-tv-desktop # 电视助手：fake adb 覆盖 Aerial 安装/未授权/厂商拒绝/还原 + CastHub TV 官方电视端安装/卸载 + 红果三变体安装与共存 + TVBox 六变体（共享包名）+ 按系统属性自动匹配变体
 npm run e2e-tv-release # TV release 解析：Tag 过滤 / 自动匹配 / 大小上限
@@ -612,7 +616,7 @@ curl -H "x-casthub-token: $TOKEN" http://127.0.0.1:9420/api/files
 curl -H "x-casthub-token: $TOKEN" -r 0-1023 http://127.0.0.1:9420/media/test.mp4
 ```
 
-CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执行 `npm ci`、类型检查、构建、生产与开发依赖审计（`npm audit --audit-level=high`）和十二条 e2e（App 投屏、设备配对持久化、DLNA、播放历史、字幕、内嵌字幕、播放队列、电视助手、TV release、TV catalog、TV network、安全），并构建 Android debug APK；发布由 `.github/workflows/release.yml` 使用签名材料产出带 `checksums.txt` 的 Release。
+CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执行 `npm ci`、类型检查、构建、生产与开发依赖审计（`npm audit --audit-level=high`）和十四条 e2e（App 投屏、设备配对持久化、DLNA、播放历史、字幕、内嵌字幕、字幕轨选择、播放队列、投屏超时、电视助手、TV release、TV catalog、TV network、安全），并构建 Android debug APK；发布由 `.github/workflows/release.yml` 使用签名材料产出带 `checksums.txt` 的 Release。
 
 ## 常见问题
 
