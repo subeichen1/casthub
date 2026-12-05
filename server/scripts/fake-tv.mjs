@@ -94,6 +94,7 @@ async function handlePlay(msg) {
   const url = String(msg.url ?? "");
   log("PLAY_URL", url);
   log("PLAY_SUBTITLE", JSON.stringify(msg.subtitle ?? null));
+  log("PLAY_AUDIO", JSON.stringify(msg.audio ?? null));
   durationMs = 60000;
   positionMs = 0;
   if (PLAY_IDLE) {

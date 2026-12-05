@@ -5,7 +5,7 @@
   "engines": {
     "node": ">=22.19.0"
   },
-  "description": "CastHub 局域网投屏中枢：投屏前字幕选择、配对记忆与电视应用助手",
+  "description": "CastHub 局域网投屏中枢：投屏前音轨与字幕选择、配对记忆与电视应用助手",
   "main": "desktop/main.js",
   "scripts": {
     "start": "tsx src/index.ts",
@@ -16,11 +16,12 @@
     "format:check": "biome format src scripts desktop public/app.js",
     "e2e": "node scripts/e2e.mjs",
     "e2e-device-persistence": "node scripts/e2e-device-persistence.mjs",
-    "e2e:all": "node scripts/e2e.mjs && node scripts/e2e-device-persistence.mjs && node scripts/e2e-dlna.mjs && node scripts/e2e-history.mjs && node --import tsx scripts/e2e-subtitles.mjs && node --import tsx scripts/e2e-embedded-subtitles.mjs && node --import tsx scripts/e2e-subtitle-tracks.mjs && node --import tsx scripts/e2e-security.mjs && node --import tsx scripts/e2e-queue.mjs && node --import tsx scripts/e2e-cast-timeout.mjs && node scripts/e2e-tv-desktop.mjs && node --import tsx scripts/e2e-tv-release.mjs && node --import tsx scripts/e2e-tv-catalog.mjs && node --import tsx scripts/e2e-tv-network.mjs",
+    "e2e:all": "node scripts/e2e.mjs && node scripts/e2e-device-persistence.mjs && node scripts/e2e-dlna.mjs && node scripts/e2e-history.mjs && node --import tsx scripts/e2e-subtitles.mjs && node --import tsx scripts/e2e-embedded-subtitles.mjs && node --import tsx scripts/e2e-subtitle-tracks.mjs && node --import tsx scripts/e2e-audio-tracks.mjs && node --import tsx scripts/e2e-security.mjs && node --import tsx scripts/e2e-queue.mjs && node --import tsx scripts/e2e-cast-timeout.mjs && node scripts/e2e-tv-desktop.mjs && node --import tsx scripts/e2e-tv-release.mjs && node --import tsx scripts/e2e-tv-catalog.mjs && node --import tsx scripts/e2e-tv-network.mjs",
     "e2e-history": "node scripts/e2e-history.mjs",
     "e2e-subtitles": "node --import tsx scripts/e2e-subtitles.mjs",
     "e2e-embedded-subtitles": "node --import tsx scripts/e2e-embedded-subtitles.mjs",
     "e2e-subtitle-tracks": "node --import tsx scripts/e2e-subtitle-tracks.mjs",
+    "e2e-audio-tracks": "node --import tsx scripts/e2e-audio-tracks.mjs",
     "e2e-security": "node --import tsx scripts/e2e-security.mjs",
     "e2e-queue": "node --import tsx scripts/e2e-queue.mjs",
     "e2e-cast-timeout": "node --import tsx scripts/e2e-cast-timeout.mjs",

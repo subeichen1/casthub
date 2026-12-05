@@ -154,11 +154,20 @@ if [ "$CONFIG_WRITTEN" -ne 1 ]; then
         cp -f "$CONFIG_PATH" "$CONFIG_BACKUP" 2>/dev/null || true
         warn "现有 config.json 无法解析，已备份到 $CONFIG_BACKUP；将重建配置。"
     fi
-    cat > "$CONFIG_PATH" <<EOF
-{
-  "mediaDir": "$MEDIA_DIR"
-}
-EOF
+    if node - "$CONFIG_TMP" "$MEDIA_DIR" <<'NODE'
+const fs = require("node:fs");
+const [target, mediaDir] = process.argv.slice(2);
+fs.writeFileSync(target, JSON.stringify({ mediaDir }, null, 2) + "\n", "utf8");
+NODE
+    then
+        if ! mv -f "$CONFIG_TMP" "$CONFIG_PATH"; then
+            rm -f "$CONFIG_TMP"
+            die "无法写入 $CONFIG_PATH"
+        fi
+    else
+        rm -f "$CONFIG_TMP"
+        die "无法生成 $CONFIG_PATH"
+    fi
 fi
 
 START_SCRIPT="$INSTALL_DIR/start-casthub.sh"

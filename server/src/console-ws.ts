@@ -4,7 +4,7 @@ import * as path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
 import type { DlnaService } from "./dlna";
-import type { DeviceManager, DevicePlaySubtitle } from "./devices";
+import type { DeviceManager, DevicePlayAudio, DevicePlaySubtitle } from "./devices";
 import {
   buildEmbeddedMediaUrl,
   buildEmbeddedSubtitleUrl,
@@ -14,6 +14,7 @@ import {
   resolveWithinReal,
 } from "./files";
 import {
+  createAudioSelectedVideo,
   createSubtitleStrippedVideo,
   detectEmbeddedSubtitleTools,
   type EmbeddedSubtitleProbe,
@@ -23,6 +24,7 @@ import {
   selectEmbeddedSubtitleTrack,
 } from "./embedded-subtitles";
 import { findSubtitleCandidates, selectSubtitle } from "./subtitles";
+import { listAudioTracks, resolveAudioTrack, type AudioTrackList } from "./audio-tracks";
 import {
   isAppEmbeddedSubtitleCodecSupported,
   listSubtitleTracks,
@@ -87,6 +89,16 @@ function resolveSubtitleMode(msg: ConsolePayload): SubtitleMode | null {
   return msg.subtitles === false ? "off" : "auto";
 }
 
+/** 解析音轨选择：undefined 表示自动；null 表示非法。兼容旧版数字索引。 */
+function parseAudioTrackId(raw: unknown): string | undefined | null {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const value = String(raw).trim();
+  if (!value || value === "auto") return undefined;
+  if (/^\d+$/.test(value)) return "embedded:" + value;
+  if (/^embedded:\d+$/.test(value)) return value;
+  return null;
+}
+
 function sendJson(ws: WebSocket, payload: unknown): void {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
 }
@@ -131,6 +143,33 @@ export function attachConsoleWs(
   const authorized = new Set<WebSocket>();
   const authFailures = new Map<string, { count: number; blockedUntil: number }>();
 
+  // 媒体库真实路径只解析一次，历史记录格式化时无需重复访问磁盘。
+  const realMediaRoot = (() => {
+    try {
+      return fs.realpathSync(mediaRoot);
+    } catch {
+      return path.resolve(mediaRoot);
+    }
+  })();
+  const resolvedMediaRoot = path.resolve(mediaRoot);
+  const historyRelPath = (filePath: string): string | null => {
+    const roots = resolvedMediaRoot !== realMediaRoot ? [realMediaRoot, resolvedMediaRoot] : [realMediaRoot];
+    for (const root of roots) {
+      const relative = path.relative(root, path.resolve(filePath));
+      if (
+        relative &&
+        relative !== ".." &&
+        !relative.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(relative)
+      ) {
+        return relative.split(path.sep).join("/");
+      }
+    }
+    return null;
+  };
+  const formatHistoryList = () =>
+    options.history.list(200).map((entry) => ({ ...entry, relPath: historyRelPath(entry.path) }));
+
   const pruneAuthFailures = (now: number): void => {
     for (const [ip, failure] of authFailures) {
       if (failure.blockedUntil !== 0 && failure.blockedUntil <= now) authFailures.delete(ip);
@@ -151,9 +190,17 @@ export function attachConsoleWs(
       playback: options.history.getActiveView(device.id),
     }));
   const broadcastDevices = (): void => broadcast({ type: "devices", list: allDevices() });
-  const broadcastHistory = (): void => broadcast({ type: "history", list: options.history.list(200) });
+  const broadcastHistory = (): void => broadcast({ type: "history", list: formatHistoryList() });
   const pendingSeeks = new Map<string, number>();
   const pendingStartTimers = new Map<string, { token: number; timer: NodeJS.Timeout }>();
+  const castEpochs = new Map<string, number>();
+  const nextCastEpoch = (deviceId: string): number => {
+    const epoch = (castEpochs.get(deviceId) ?? 0) + 1;
+    castEpochs.set(deviceId, epoch);
+    return epoch;
+  };
+  const isCurrentCastEpoch = (deviceId: string, epoch: number): boolean =>
+    (castEpochs.get(deviceId) ?? 0) === epoch;
   let castStartToken = 0;
 
   interface DlnaSubtitlePlan {
@@ -166,8 +213,29 @@ export function attachConsoleWs(
     subtitle?: DevicePlaySubtitle;
   }
 
+  interface AppAudioPlan {
+    audio?: DevicePlayAudio;
+  }
+
   // /api/subtitle 会把外挂字幕统一转成 SRT，因此 APP 端外挂字幕的 MIME 始终是 SubRip。
   const APP_EXTERNAL_SUBTITLE_MIME = "application/x-subrip";
+
+  /** APP 端音轨：内嵌音轨交给 ExoPlayer 原生选轨。 */
+  const prepareAppAudioPlan = async (target: string, requestedTrackId: string | undefined): Promise<AppAudioPlan> => {
+    if (!requestedTrackId || requestedTrackId === "auto") return {};
+    const resolved = await resolveAudioTrack(target, requestedTrackId);
+    if (!resolved) throw new ConsoleActionError("音轨不存在或已失效");
+    return {
+      audio: {
+        source: "embedded",
+        streamIndex: resolved.streamIndex,
+        audioIndex: resolved.audioIndex,
+        language: resolved.language ?? undefined,
+        title: resolved.title ?? undefined,
+        codec: resolved.codecName,
+      },
+    };
+  };
 
   /** APP 端字幕：内嵌轨交给 ExoPlayer 原生选轨，外挂轨生成签名 URL 后随播放指令下发。 */
   const prepareAppSubtitlePlan = async (
@@ -184,9 +252,7 @@ export function attachConsoleWs(
         const list = await listSubtitleTracks(target, mediaRoot);
         // 有 ExoPlayer 能解码的内嵌轨时交给它自动选；内嵌轨全是 PGS/DVB 等图片字幕时，
         // ExoPlayer 不会选中任何字幕，此时必须回退到外挂字幕。
-        const hasAppSupportedEmbedded = list.tracks.some(
-          (track) => track.source === "embedded" && track.supports.app,
-        );
+        const hasAppSupportedEmbedded = list.tracks.some((track) => track.source === "embedded" && track.supports.app);
         const autoExternal = hasAppSupportedEmbedded
           ? undefined
           : list.tracks.find((track) => track.source === "external" && track.supports.app);
@@ -255,6 +321,7 @@ export function attachConsoleWs(
     requestedTrackId: string,
     mediaUrl: string,
     realRoot: string,
+    audioStreamIndex?: number,
   ): Promise<DlnaSubtitlePlan> => {
     const resolved = await resolveSubtitleTrack(target, mediaRoot, requestedTrackId);
     if (!resolved) throw new Error("字幕轨不存在或已失效");
@@ -269,6 +336,36 @@ export function attachConsoleWs(
       // 因此这里不能简单加 withSubtitleFlag，否则 Samsung 等电视虽然收到 DIDL 也拿不到字幕。
       // 但视频文件自带内嵌字幕时，电视可能同时渲染内嵌轨和外挂轨（重复字幕）。
       // 此时生成一份去字幕副本，并通过 embedded-media 同时提供外挂 SRT。
+      if (audioStreamIndex !== undefined) {
+        try {
+          const materialized = await materializeExternalSubtitleToSrt(
+            resolved.candidate.path,
+            resolved.candidate.format,
+            { cacheDir: options.embeddedCacheDir },
+          );
+          const stripped = await createSubtitleStrippedVideo(target, {
+            cacheDir: options.embeddedCacheDir,
+            audioStreamIndex,
+          });
+          return {
+            mediaUrl: buildEmbeddedMediaUrl(
+              options.publicBaseUrl,
+              options.embeddedCacheDir,
+              stripped.videoPath,
+              options.mediaSigningKey,
+              materialized.srtPath,
+            ),
+            subtitleUrl: buildEmbeddedSubtitleUrl(
+              options.publicBaseUrl,
+              options.embeddedCacheDir,
+              materialized.srtPath,
+              options.mediaSigningKey,
+            ),
+          };
+        } catch (error) {
+          throw new Error("生成外挂字幕与音轨副本失败: " + (error as Error).message);
+        }
+      }
       const probe = await probeEmbeddedSubtitles(target);
       if (probe.available && probe.tracks.length > 0) {
         const tools = await detectEmbeddedSubtitleTools();
@@ -319,7 +416,7 @@ export function attachConsoleWs(
     }
     const probe = await probeEmbeddedSubtitles(target);
     if (!probe.available) throw new Error("无法检测内嵌字幕，请确认 ffmpeg/ffprobe 可用");
-    return prepareServerSubtitlePlan(target, resolved.track.streamIndex, mediaUrl, realRoot, probe);
+    return prepareServerSubtitlePlan(target, resolved.track.streamIndex, mediaUrl, realRoot, probe, audioStreamIndex);
   };
 
   const externalSubtitleUrl = async (target: string, realRoot: string): Promise<string | null> => {
@@ -336,6 +433,125 @@ export function attachConsoleWs(
     }
   };
 
+  /** DLNA 选择音轨依赖服务器无损 remux，必须同时具备 ffmpeg 与 ffprobe。 */
+  const ensureDlnaAudioTools = async (): Promise<void> => {
+    const tools = await detectEmbeddedSubtitleTools();
+    if (!tools.ffmpeg || !tools.ffprobe) {
+      throw new Error("DLNA 切换音轨需要 ffmpeg/ffprobe，当前不可用");
+    }
+  };
+
+  /** 只锁定音轨、不带字幕的 DLNA 播放副本。 */
+  const prepareDlnaAudioOnlyPlan = async (
+    target: string,
+    mediaUrl: string,
+    audioStreamIndex: number,
+    warning?: string,
+  ): Promise<DlnaSubtitlePlan> => {
+    if (audioStreamIndex === undefined) {
+      return { mediaUrl: withSubtitleFlag(mediaUrl, true), subtitleUrl: null, ...(warning ? { warning } : {}) };
+    }
+    try {
+      const stripped = await createSubtitleStrippedVideo(target, {
+        cacheDir: options.embeddedCacheDir,
+        audioStreamIndex,
+      });
+      return {
+        mediaUrl: buildEmbeddedMediaUrl(
+          options.publicBaseUrl,
+          options.embeddedCacheDir,
+          stripped.videoPath,
+          options.mediaSigningKey,
+        ),
+        subtitleUrl: null,
+        ...(warning ? { warning } : {}),
+      };
+    } catch (error) {
+      throw new Error("生成音轨副本失败: " + (error as Error).message);
+    }
+  };
+
+  /** DLNA 外挂字幕计划；选择音轨时同时生成“锁定音轨 + 去内嵌字幕”的副本。 */
+  const prepareExternalDlnaSubtitlePlan = async (
+    target: string,
+    mediaUrl: string,
+    realRoot: string,
+    audioStreamIndex: number | undefined,
+    warningIfNone: string,
+  ): Promise<DlnaSubtitlePlan> => {
+    let selected: Awaited<ReturnType<typeof selectSubtitle>> = null;
+    try {
+      const candidates = await findSubtitleCandidates(target, { refresh: true });
+      selected = selectSubtitle(candidates);
+    } catch (error) {
+      console.error("[console] 字幕选择失败: " + (error as Error).message);
+    }
+    if (!selected) {
+      if (audioStreamIndex !== undefined) {
+        return prepareDlnaAudioOnlyPlan(target, mediaUrl, audioStreamIndex, warningIfNone);
+      }
+      return { mediaUrl, subtitleUrl: null, warning: warningIfNone };
+    }
+    if (audioStreamIndex === undefined) {
+      return {
+        mediaUrl,
+        subtitleUrl: buildSubtitleUrl(options.publicBaseUrl, realRoot, selected.path, options.mediaSigningKey),
+      };
+    }
+    try {
+      const materialized = await materializeExternalSubtitleToSrt(selected.path, selected.format, {
+        cacheDir: options.embeddedCacheDir,
+      });
+      const stripped = await createSubtitleStrippedVideo(target, {
+        cacheDir: options.embeddedCacheDir,
+        audioStreamIndex,
+      });
+      return {
+        mediaUrl: buildEmbeddedMediaUrl(
+          options.publicBaseUrl,
+          options.embeddedCacheDir,
+          stripped.videoPath,
+          options.mediaSigningKey,
+          materialized.srtPath,
+        ),
+        subtitleUrl: buildEmbeddedSubtitleUrl(
+          options.publicBaseUrl,
+          options.embeddedCacheDir,
+          materialized.srtPath,
+          options.mediaSigningKey,
+        ),
+      };
+    } catch (error) {
+      throw new Error("生成外挂字幕与音轨副本失败: " + (error as Error).message);
+    }
+  };
+
+  /** 音轨已锁定但字幕仍交给电视直接渲染（保留内嵌字幕轨）。 */
+  const prepareDlnaKeepEmbeddedAudioPlan = async (
+    target: string,
+    audioStreamIndex: number,
+    warning: string,
+  ): Promise<DlnaSubtitlePlan> => {
+    try {
+      const copy = await createAudioSelectedVideo(target, {
+        cacheDir: options.embeddedCacheDir,
+        audioStreamIndex,
+      });
+      return {
+        mediaUrl: buildEmbeddedMediaUrl(
+          options.publicBaseUrl,
+          options.embeddedCacheDir,
+          copy.videoPath,
+          options.mediaSigningKey,
+        ),
+        subtitleUrl: null,
+        warning,
+      };
+    } catch (error) {
+      throw new Error("生成音轨副本失败: " + (error as Error).message);
+    }
+  };
+
   const withSubtitleFlag = (mediaUrl: string, disabled: boolean): string => {
     if (!disabled) return mediaUrl;
     // 旧 subtitles=false 路径已在媒体 URL 上带过一次标记，避免重复参数被解析成数组。
@@ -349,11 +565,21 @@ export function attachConsoleWs(
     mediaUrl: string,
     realRoot: string,
     probe: EmbeddedSubtitleProbe,
+    audioStreamIndex?: number,
   ): Promise<DlnaSubtitlePlan> => {
     const textTracks = probe.tracks.filter((track) => track.kind === "text");
     if (textTracks.length === 0) {
       if (probe.tracks.some((track) => track.kind === "bitmap")) {
         throw new Error("内嵌字幕为图片字幕，当前版本不支持服务器字幕模式");
+      }
+      if (audioStreamIndex !== undefined) {
+        return prepareExternalDlnaSubtitlePlan(
+          target,
+          mediaUrl,
+          realRoot,
+          audioStreamIndex,
+          "未找到可用的外挂字幕，已关闭字幕",
+        );
       }
       return { mediaUrl, subtitleUrl: await externalSubtitleUrl(target, realRoot) };
     }
@@ -374,6 +600,7 @@ export function attachConsoleWs(
     try {
       stripped = await createSubtitleStrippedVideo(target, {
         cacheDir: options.embeddedCacheDir,
+        ...(audioStreamIndex !== undefined ? { audioStreamIndex } : {}),
       });
     } catch (error) {
       throw new Error(`生成去字幕副本失败: ${(error as Error).message}`);
@@ -401,19 +628,38 @@ export function attachConsoleWs(
     requestedTrackId: string | undefined,
     mediaUrl: string,
     realRoot: string,
+    audioStreamIndex?: number,
   ): Promise<DlnaSubtitlePlan> => {
+    if (audioStreamIndex !== undefined) await ensureDlnaAudioTools();
     if (mode === "off") {
+      if (audioStreamIndex !== undefined) {
+        return prepareDlnaAudioOnlyPlan(target, mediaUrl, audioStreamIndex);
+      }
       return { mediaUrl: withSubtitleFlag(mediaUrl, true), subtitleUrl: null };
     }
     if (requestedTrackId && requestedTrackId !== "auto") {
-      return prepareExplicitDlnaSubtitlePlan(target, requestedTrackId, mediaUrl, realRoot);
+      return prepareExplicitDlnaSubtitlePlan(target, requestedTrackId, mediaUrl, realRoot, audioStreamIndex);
     }
     if (mode === "auto") {
       const probe = await probeEmbeddedSubtitles(target);
       if (!probe.available) {
         // ffmpeg/ffprobe 缺失只影响“内嵌字幕探测”，不应连带禁用已有的外挂字幕。
         const external = await externalSubtitleUrl(target, realRoot);
-        if (external) return { mediaUrl, subtitleUrl: external };
+        if (external) {
+          if (audioStreamIndex !== undefined) {
+            return prepareExternalDlnaSubtitlePlan(
+              target,
+              mediaUrl,
+              realRoot,
+              audioStreamIndex,
+              "无法检测内嵌字幕，已关闭字幕",
+            );
+          }
+          return { mediaUrl, subtitleUrl: external };
+        }
+        if (audioStreamIndex !== undefined) {
+          return prepareDlnaAudioOnlyPlan(target, mediaUrl, audioStreamIndex, "无法检测内嵌字幕，已关闭字幕");
+        }
         return {
           mediaUrl: withSubtitleFlag(mediaUrl, true),
           subtitleUrl: null,
@@ -425,7 +671,26 @@ export function attachConsoleWs(
         // 只有图片字幕（PGS/VobSub 等）时 select 会返回 null；此时若有外挂文本字幕，应优先使用外挂。
         if (!selected) {
           const external = await externalSubtitleUrl(target, realRoot);
-          if (external) return { mediaUrl, subtitleUrl: external };
+          if (external) {
+            if (audioStreamIndex !== undefined) {
+              return prepareExternalDlnaSubtitlePlan(
+                target,
+                mediaUrl,
+                realRoot,
+                audioStreamIndex,
+                "检测到内嵌字幕，但没有可自动使用的文本字幕轨",
+              );
+            }
+            return { mediaUrl, subtitleUrl: external };
+          }
+          if (audioStreamIndex !== undefined) {
+            return prepareDlnaAudioOnlyPlan(
+              target,
+              mediaUrl,
+              audioStreamIndex,
+              "检测到内嵌字幕，但没有可自动使用的文本字幕轨",
+            );
+          }
           return {
             mediaUrl: withSubtitleFlag(mediaUrl, true),
             subtitleUrl: null,
@@ -433,7 +698,8 @@ export function attachConsoleWs(
           };
         }
         // 不少电视的 DLNA 播放器只认 MP4 mov_text / SRT，MKV 里的 ASS/SSA 会被直接忽略。
-        if (selected.codecName === "ass" || selected.codecName === "ssa") {
+        // 选择音轨时必须重封装，因此所有文本字幕都统一走服务器字幕副本，避免内嵌轨重复显示。
+        if (selected.codecName === "ass" || selected.codecName === "ssa" || audioStreamIndex !== undefined) {
           try {
             return await prepareServerSubtitlePlan(
               target,
@@ -441,16 +707,42 @@ export function attachConsoleWs(
               mediaUrl,
               realRoot,
               probe,
+              audioStreamIndex,
             );
           } catch (error) {
+            if (audioStreamIndex !== undefined) {
+              return prepareDlnaKeepEmbeddedAudioPlan(
+                target,
+                audioStreamIndex,
+                "内嵌 " +
+                  selected.codecName.toUpperCase() +
+                  " 字幕无法自动转为服务器字幕（" +
+                  (error as Error).message +
+                  "），已使用锁定音轨的副本并交给电视直接渲染字幕",
+              );
+            }
             return {
               mediaUrl: withSubtitleFlag(mediaUrl, true),
               subtitleUrl: null,
-              warning: `内嵌 ${selected.codecName.toUpperCase()} 字幕无法自动转为服务器字幕（${(error as Error).message}），已交给电视直接渲染`,
+              warning:
+                "内嵌 " +
+                selected.codecName.toUpperCase() +
+                " 字幕无法自动转为服务器字幕（" +
+                (error as Error).message +
+                "），已交给电视直接渲染",
             };
           }
         }
         return { mediaUrl: withSubtitleFlag(mediaUrl, true), subtitleUrl: null };
+      }
+      if (audioStreamIndex !== undefined) {
+        return prepareExternalDlnaSubtitlePlan(
+          target,
+          mediaUrl,
+          realRoot,
+          audioStreamIndex,
+          "未找到可用的字幕，已关闭字幕",
+        );
       }
       return { mediaUrl, subtitleUrl: await externalSubtitleUrl(target, realRoot) };
     }
@@ -459,7 +751,7 @@ export function attachConsoleWs(
     if (!probe.available) {
       throw new Error("无法检测内嵌字幕，请安装 ffmpeg/ffprobe，或改用服务器字幕模式");
     }
-    return prepareServerSubtitlePlan(target, undefined, mediaUrl, realRoot, probe);
+    return prepareServerSubtitlePlan(target, undefined, mediaUrl, realRoot, probe, audioStreamIndex);
   };
 
   interface CastToDeviceOptions {
@@ -467,6 +759,8 @@ export function attachConsoleWs(
     subtitleMode?: SubtitleMode;
     /** 字幕轨选择 ID（embedded:<streamIndex> / external:<base64url>）；auto 或省略表示自动。 */
     subtitleTrack?: string;
+    /** 音轨选择 ID（embedded:<streamIndex>）；auto 或省略表示自动。 */
+    audioTrack?: string;
     notify?: (message: string) => void;
   }
 
@@ -481,7 +775,7 @@ export function attachConsoleWs(
     deviceId: string,
     relPath: string,
     castOptions: CastToDeviceOptions = {},
-  ): Promise<CastToDeviceResult> => {
+  ): Promise<CastToDeviceResult | null> => {
     const target = await resolveWithinReal(mediaRoot, relPath);
     if (!target) throw new ConsoleActionError("路径非法");
     let stat: fs.Stats;
@@ -491,8 +785,10 @@ export function attachConsoleWs(
       throw new ConsoleActionError("文件不存在");
     }
     if (!stat.isFile()) throw new ConsoleActionError("只能投屏文件");
+    if (!devices.has(deviceId) && !dlna.has(deviceId)) throw new ConsoleActionError("设备不存在");
     const realRoot = await fs.promises.realpath(mediaRoot);
     const actualRelPath = path.relative(realRoot, target).replace(/\\/g, "/");
+    const epoch = nextCastEpoch(deviceId);
     const expires = Date.now() + MEDIA_URL_TTL_MS;
     const signature = signMediaPath(options.mediaSigningKey, actualRelPath, expires);
     const encodedPath = actualRelPath
@@ -508,15 +804,24 @@ export function attachConsoleWs(
     const mimeType = mimeTypeOf(target);
     const resume = castOptions.resume !== false;
     const resumePositionMs = resume ? validResumePosition(options.history.get(target)) : null;
+    const requestedAudioTrackId =
+      castOptions.audioTrack && castOptions.audioTrack !== "auto" ? castOptions.audioTrack : undefined;
     if (devices.has(deviceId)) {
       let appPlan: AppSubtitlePlan;
+      let appAudioPlan: AppAudioPlan;
       try {
-        appPlan = await prepareAppSubtitlePlan(target, subtitleMode, castOptions.subtitleTrack, realRoot);
+        [appPlan, appAudioPlan] = await Promise.all([
+          prepareAppSubtitlePlan(target, subtitleMode, castOptions.subtitleTrack, realRoot),
+          prepareAppAudioPlan(target, requestedAudioTrackId),
+        ]);
       } catch (error) {
+        if (!isCurrentCastEpoch(deviceId, epoch)) return null;
         throw new ConsoleActionError((error as Error).message);
       }
+      if (!isCurrentCastEpoch(deviceId, epoch)) return null;
       options.history.startPlayback(deviceId, { path: target, name: title });
-      const ok = devices.sendPlay(deviceId, url, title, mimeType, appPlan.subtitle);
+      if (!isCurrentCastEpoch(deviceId, epoch)) return null;
+      const ok = devices.sendPlay(deviceId, url, title, mimeType, appPlan.subtitle, appAudioPlan.audio);
       if (!ok) {
         options.history.stopPlayback(deviceId);
         broadcastDevices();
@@ -531,18 +836,31 @@ export function attachConsoleWs(
     } else if (dlna.has(deviceId)) {
       let plan: DlnaSubtitlePlan;
       try {
-        plan = await prepareDlnaSubtitlePlan(target, subtitleMode, castOptions.subtitleTrack, url, realRoot);
+        const audioTrack = requestedAudioTrackId ? await resolveAudioTrack(target, requestedAudioTrackId) : null;
+        if (requestedAudioTrackId && !audioTrack) throw new Error("音轨不存在或已失效");
+        plan = await prepareDlnaSubtitlePlan(
+          target,
+          subtitleMode,
+          castOptions.subtitleTrack,
+          url,
+          realRoot,
+          audioTrack?.streamIndex,
+        );
       } catch (error) {
+        if (!isCurrentCastEpoch(deviceId, epoch)) return null;
         throw new ConsoleActionError((error as Error).message);
       }
+      if (!isCurrentCastEpoch(deviceId, epoch)) return null;
       options.history.startPlayback(deviceId, { path: target, name: title });
       try {
         await dlna.play(deviceId, plan.mediaUrl, title, mimeType, resumePositionMs, plan.subtitleUrl);
       } catch (error) {
+        if (!isCurrentCastEpoch(deviceId, epoch)) return null;
         options.history.stopPlayback(deviceId);
         broadcastDevices();
         throw error;
       }
+      if (!isCurrentCastEpoch(deviceId, epoch)) return null;
       if (plan.warning) castOptions.notify?.(plan.warning);
     } else {
       throw new ConsoleActionError("设备不存在");
@@ -563,14 +881,17 @@ export function attachConsoleWs(
   const playQueue = new PlayQueue({
     autoNextDelayMs: parseQueueAutoNextDelay(),
     playItem: async (deviceId, item, context) => {
-      await castToDevice(deviceId, item.path, {
+      const result = await castToDevice(deviceId, item.path, {
         resume: context.resume,
-        // 队列项记住加入时选择的字幕，自动连播沿用同一选择，避免每集重新猜默认轨。
+        // 队列项记住加入时选择的字幕/音轨，自动连播沿用同一选择，避免每集重新猜默认轨。
         ...(item.subtitleMode ? { subtitleMode: item.subtitleMode } : {}),
         ...(item.subtitleTrack ? { subtitleTrack: item.subtitleTrack } : {}),
+        ...(item.audioTrack ? { audioTrack: item.audioTrack } : {}),
         // 队列复用单文件投屏的字幕准备流程；auto 模式检测工具不可用等提示仍要浮到控制台。
         notify: (message) => broadcast({ type: "error", message }),
       });
+      // 投屏代际已被新请求取代时静默退出；队列自身的 token 校验负责清理切换状态。
+      if (!result) return;
       console.log(`[queue] 播放 ${item.name} -> ${deviceId}${context.auto ? "（自动连播）" : ""}`);
     },
     stopPlayback: async (deviceId) => {
@@ -677,6 +998,7 @@ export function attachConsoleWs(
   };
 
   const cleanupDeviceState = (deviceId: string): void => {
+    nextCastEpoch(deviceId);
     pendingSeeks.delete(deviceId);
     clearCastStartTimeout(deviceId);
     options.history.forgetDevice(deviceId);
@@ -747,7 +1069,7 @@ export function attachConsoleWs(
     ws.on("close", () => clearInterval(heartbeat));
 
     sendJson(ws, { type: "devices", list: allDevices() });
-    sendJson(ws, { type: "history", list: options.history.list(200) });
+    sendJson(ws, { type: "history", list: formatHistoryList() });
     if (options.networkSettings) sendJson(ws, { type: "networkSettings", settings: options.networkSettings.view() });
     for (const view of playQueue.list()) sendJson(ws, { type: "queue", deviceId: view.deviceId, queue: view });
 
@@ -843,7 +1165,7 @@ export function attachConsoleWs(
             break;
           }
           case "getHistory": {
-            sendJson(ws, { type: "history", list: options.history.list(200) });
+            sendJson(ws, { type: "history", list: formatHistoryList() });
             break;
           }
           case "getSubtitles": {
@@ -884,6 +1206,43 @@ export function attachConsoleWs(
               break;
             }
             sendJson(ws, { type: "subtitles", path: relPath, list });
+            break;
+          }
+          case "getAudioTracks": {
+            const relPath = String(msg.path ?? "");
+            const respondEmpty = (message: string): void => {
+              const list: AudioTrackList = {
+                tracks: [],
+                autoTrackId: null,
+                tools: { ffprobe: false, ffmpeg: false },
+                warning: message,
+              };
+              sendJson(ws, { type: "audioTracks", path: relPath, list });
+            };
+            const target = await resolveWithinReal(mediaRoot, relPath);
+            if (!target) {
+              respondEmpty("路径非法");
+              break;
+            }
+            let stat: fs.Stats;
+            try {
+              stat = await fs.promises.stat(target);
+            } catch {
+              respondEmpty("文件不存在");
+              break;
+            }
+            if (!stat.isFile() || !mimeTypeOf(target).startsWith("video/")) {
+              respondEmpty("只能为视频文件选择音轨");
+              break;
+            }
+            let list: AudioTrackList;
+            try {
+              list = await listAudioTracks(target);
+            } catch (error) {
+              respondEmpty("音轨检测失败：" + (error as Error).message);
+              break;
+            }
+            sendJson(ws, { type: "audioTracks", path: relPath, list });
             break;
           }
           case "deleteHistory": {
@@ -932,12 +1291,18 @@ export function attachConsoleWs(
                   }
                 }
               }
+              const audioTrack = parseAudioTrackId(msg.audioTrack);
+              if (audioTrack === null) {
+                sendJson(ws, { type: "error", message: "音轨标识非法" });
+                break;
+              }
               const before = playQueue.get(deviceId);
               const wasEmpty = !before || before.items.length === 0;
               playQueue.add(deviceId, {
                 ...item,
                 subtitleMode: mode,
                 ...(subtitleTrack ? { subtitleTrack } : {}),
+                ...(audioTrack ? { audioTrack } : {}),
               });
               const current = playQueue.get(deviceId);
               if (wasEmpty && current && current.state === "idle" && current.currentIndex === -1) {
@@ -989,6 +1354,7 @@ export function attachConsoleWs(
               });
               break;
             }
+            nextCastEpoch(deviceId);
             await playQueue.clear(deviceId, { stopPlayback: true });
             break;
           }
@@ -1033,13 +1399,20 @@ export function attachConsoleWs(
                 }
               }
             }
+            const audioTrack = parseAudioTrackId(msg.audioTrack);
+            if (audioTrack === null) {
+              sendJson(ws, { type: "error", message: "音轨标识非法" });
+              break;
+            }
             try {
               const result = await castToDevice(deviceId, relPath, {
                 resume: msg.resume !== false,
                 subtitleMode: mode,
                 ...(subtitleTrack !== undefined ? { subtitleTrack } : {}),
+                ...(audioTrack !== undefined ? { audioTrack } : {}),
                 notify: (message) => sendJson(ws, { type: "error", message }),
               });
+              if (!result) break;
               console.log(
                 `[console] 投屏 ${result.actualRelPath} -> ${deviceId}${result.resumePositionMs !== null ? `（续播 ${result.resumePositionMs}ms）` : ""}`,
               );
@@ -1061,7 +1434,11 @@ export function attachConsoleWs(
             }
             const positionMs = msg.positionMs === undefined ? undefined : Number(msg.positionMs);
             const value = msg.value === undefined ? undefined : Number(msg.value);
-            // 手动停止不得触发自动下一项；直到下一次显式 play/queuePlay 才恢复。
+            // 手动停止立即作废仍在准备中的旧投屏；直到下一次显式 play/queuePlay 才恢复自动连播。
+            if (action === "stop" && (devices.has(deviceId) || dlna.has(deviceId))) {
+              nextCastEpoch(deviceId);
+              pendingSeeks.delete(deviceId);
+            }
             if (action === "stop") playQueue.suppressAutoNext(deviceId);
             if (devices.has(deviceId)) {
               if (action === "volume") {
@@ -1123,7 +1500,7 @@ export function attachConsoleWs(
                 githubMirror: msg.githubMirror,
                 githubToken: msg.githubToken,
                 catalogUrl: msg.catalogUrl,
-                clearGithubToken: msg.clearGithubToken
+                clearGithubToken: msg.clearGithubToken,
               });
               sendJson(ws, { type: "networkSettings", settings, saved: true });
               console.log("[console] 网络设置已更新");
@@ -1142,7 +1519,7 @@ export function attachConsoleWs(
                 force: msg.force === true,
                 deviceId: msg.deviceId === undefined ? undefined : String(msg.deviceId),
                 appId: msg.appId === undefined ? undefined : String(msg.appId),
-                variantId: msg.variantId === undefined ? undefined : String(msg.variantId)
+                variantId: msg.variantId === undefined ? undefined : String(msg.variantId),
               });
               sendJson(ws, { type: "desktopInfo", ...info });
             } catch (error) {
@@ -1163,10 +1540,11 @@ export function attachConsoleWs(
                 allowUnverified: msg.allowUnverified === true,
                 appId: msg.appId === undefined ? undefined : String(msg.appId),
                 variantId: msg.variantId === undefined ? undefined : String(msg.variantId),
-                installMethod: msg.installMethod === "multiscreen" ? "multiscreen" : msg.installMethod === "adb" ? "adb" : undefined,
+                installMethod:
+                  msg.installMethod === "multiscreen" ? "multiscreen" : msg.installMethod === "adb" ? "adb" : undefined,
                 onProgress: (percent) => {
                   sendJson(ws, { type: "desktopProgress", action: "install", percent });
-                }
+                },
               });
               sendJson(ws, { type: "desktopResult", ...result });
               console.log(`[console] 电视助手安装 ${result.ok ? "成功" : "失败"}: ${result.message}`);
@@ -1184,7 +1562,7 @@ export function attachConsoleWs(
             try {
               const result = await options.tvDesktop.uninstall(allDevices(), deviceId, {
                 appId: msg.appId === undefined ? undefined : String(msg.appId),
-                variantId: msg.variantId === undefined ? undefined : String(msg.variantId)
+                variantId: msg.variantId === undefined ? undefined : String(msg.variantId),
               });
               sendJson(ws, { type: "desktopResult", ...result });
               console.log(`[console] 电视助手还原 ${result.ok ? "成功" : "失败"}: ${result.message}`);

@@ -79,6 +79,8 @@ interface DlnaRuntime {
   volume: number | null;
   lastStatus: TvStatusPayload | null;
   lastSeenAt: number;
+  /** 每次 play/stop 递增；用于让旧 play 的延迟步骤在设备已被新请求接管时退出。 */
+  playSeq: number;
 }
 
 interface SsdpResponse {
@@ -375,11 +377,15 @@ function ssdpSearch(st: string, allowLoopback: boolean, allowCgnat = false): Pro
     const socket = createSocket({ type: "udp4", reuseAddr: true });
     let finished = false;
     let timer: NodeJS.Timeout | null = null;
+    let sendTimer: NodeJS.Timeout | null = null;
 
     const finish = (): void => {
       if (finished) return;
       finished = true;
       if (timer) clearTimeout(timer);
+      if (sendTimer) clearTimeout(sendTimer);
+      timer = null;
+      sendTimer = null;
       try {
         socket.close();
       } catch {
@@ -400,6 +406,7 @@ function ssdpSearch(st: string, allowLoopback: boolean, allowCgnat = false): Pro
       finish();
     });
     socket.bind(0, "0.0.0.0", () => {
+      if (finished) return;
       const packet = Buffer.from(
         [
           "M-SEARCH * HTTP/1.1",
@@ -420,7 +427,9 @@ function ssdpSearch(st: string, allowLoopback: boolean, allowCgnat = false): Pro
       }
       let sent = 0;
       const sendOne = (): void => {
+        if (finished) return;
         for (const address of targets) {
+          if (finished) return;
           if (address) {
             try {
               socket.setMulticastInterface(address);
@@ -429,12 +438,16 @@ function ssdpSearch(st: string, allowLoopback: boolean, allowCgnat = false): Pro
               continue;
             }
           }
-          socket.send(packet, SSDP_PORT, SSDP_ADDRESS, (error) => {
-            if (error) console.error(`[dlna] SSDP ${st} 发送失败: ${error.message}`);
-          });
+          try {
+            socket.send(packet, SSDP_PORT, SSDP_ADDRESS, (error) => {
+              if (error && !finished) console.error(`[dlna] SSDP ${st} 发送失败: ${error.message}`);
+            });
+          } catch (error) {
+            if (!finished) console.error(`[dlna] SSDP ${st} 发送失败: ${(error as Error).message}`);
+          }
         }
         sent += 1;
-        if (sent < 3) setTimeout(sendOne, 300);
+        if (sent < 3) sendTimer = setTimeout(sendOne, 300);
       };
       sendOne();
     });
@@ -657,6 +670,8 @@ export class DlnaService {
     if (this.disposed) throw new Error("DLNA 服务已关闭");
     const runtime = this.devices.get(id);
     if (!runtime) throw new Error("DLNA 设备不存在");
+    const seq = ++runtime.playSeq;
+    const isCurrentPlay = (): boolean => !this.disposed && this.devices.get(id) === runtime && runtime.playSeq === seq;
     const active =
       runtime.lastStatus &&
       (runtime.lastStatus.state === "playing" ||
@@ -668,6 +683,7 @@ export class DlnaService {
       } catch {
         // 有的电视没有当前媒体时会拒绝 Stop，继续 SetAVTransportURI。
       }
+      if (!isCurrentPlay()) return;
     }
     const didl = buildDidl(url, title, mimeType, subtitleUrl ?? null, runtime.info.subtitleProfile);
     await this.soap(
@@ -677,8 +693,11 @@ export class DlnaService {
         `<CurrentURI>${escapeXml(url)}</CurrentURI>` +
         `<CurrentURIMetaData>${escapeXml(didl)}</CurrentURIMetaData>`,
     );
+    if (!isCurrentPlay()) return;
     await new Promise((resolve) => setTimeout(resolve, 500));
+    if (!isCurrentPlay()) return;
     await this.soap(runtime, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
+    if (!isCurrentPlay()) return;
     runtime.online = true;
     runtime.failures = 0;
     runtime.lastSeenAt = Date.now();
@@ -695,10 +714,13 @@ export class DlnaService {
     if (typeof resumePositionMs === "number" && Number.isFinite(resumePositionMs) && resumePositionMs > 0) {
       // DLNA 电视在 Play 后需要稳定时间才能接受 Seek：共等 1s（500ms × 2）。
       await new Promise((resolve) => setTimeout(resolve, 500));
+      if (!isCurrentPlay()) return;
       await new Promise((resolve) => setTimeout(resolve, 500));
+      if (!isCurrentPlay()) return;
       try {
         await this.control(runtime.info.id, "seek", resumePositionMs);
       } catch (error) {
+        if (!isCurrentPlay()) return;
         this.onDeviceError?.(runtime.info.id, `SEEK_FAILED: ${(error as Error).message}`);
         throw error;
       }
@@ -714,6 +736,7 @@ export class DlnaService {
     if (this.disposed) return false;
     const runtime = this.devices.get(id);
     if (!runtime) return false;
+    if (action === "stop") runtime.playSeq += 1;
     if (action === "volume") {
       if (!runtime.info.renderingControlURL) return false;
       if (!Number.isFinite(value) || (value as number) < 0 || (value as number) > 100) return false;
@@ -804,6 +827,8 @@ export class DlnaService {
       if (!seenIds.has(id) && !runtime.online && now - runtime.lastSeenAt > STALE_DEVICE_MS) {
         if (runtime.pollTimer) clearInterval(runtime.pollTimer);
         if (runtime.volumeTimer) clearInterval(runtime.volumeTimer);
+        runtime.pollTimer = null;
+        runtime.volumeTimer = null;
         this.devices.delete(id);
         this.onDeviceRemoved?.(id);
         console.log(`[dlna] 清理离线设备 ${runtime.info.deviceName}`);
@@ -839,6 +864,7 @@ export class DlnaService {
       volume: null,
       lastStatus: null,
       lastSeenAt: Date.now(),
+      playSeq: 0,
     });
     console.log(`${source} ${info.deviceName} ${info.controlURL}`);
     this.emitDevices();
@@ -897,7 +923,14 @@ export class DlnaService {
   }
 
   private async refreshVolume(runtime: DlnaRuntime, initial = false): Promise<void> {
-    if (this.disposed || !runtime.info.renderingControlURL || runtime.volumePolling) return;
+    if (
+      this.disposed ||
+      this.devices.get(runtime.info.id) !== runtime ||
+      !runtime.info.renderingControlURL ||
+      runtime.volumePolling
+    ) {
+      return;
+    }
     runtime.volumePolling = true;
     try {
       const xml = await this.soap(
@@ -907,9 +940,11 @@ export class DlnaService {
         RENDERING_CONTROL,
         runtime.info.renderingControlURL,
       );
+      if (this.disposed || this.devices.get(runtime.info.id) !== runtime) return;
       const parsed = Number.parseInt(localValue(xml, "CurrentVolume"), 10);
       this.applyVolume(runtime, Number.isFinite(parsed) && parsed >= 0 && parsed <= 100 ? parsed : null);
     } catch {
+      if (this.disposed || this.devices.get(runtime.info.id) !== runtime) return;
       // 音量不可用不等于设备离线；仅首次探测失败把 volume 标为 null。
       if (initial) this.applyVolume(runtime, null);
     } finally {
@@ -953,12 +988,14 @@ export class DlnaService {
       } catch {
         // 单次失败静默跳过
       }
+      if (this.disposed || this.devices.get(runtime.info.id) !== runtime) return;
       try {
         positionXml = await this.soap(runtime, "GetPositionInfo", "<InstanceID>0</InstanceID>");
         anySuccess = true;
       } catch {
         // 单次失败静默跳过
       }
+      if (this.disposed || this.devices.get(runtime.info.id) !== runtime) return;
       if (!anySuccess) throw new Error("SOAP 轮询失败");
       runtime.failures = 0;
       runtime.lastSeenAt = Date.now();

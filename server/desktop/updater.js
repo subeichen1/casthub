@@ -110,6 +110,90 @@ function normalizeSha256(value) {
   return /^[a-f0-9]{64}$/.test(text) ? text : "";
 }
 
+/** 大小写不敏感的通配符匹配：仅 * 为通配符，其余正则特殊字符按字面量处理。 */
+function wildcardMatch(value, pattern) {
+  const escaped = String(pattern)
+    .replace(/[.+?^${\}|\[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*");
+  return new RegExp("^" + escaped + "$", "i").test(String(value));
+}
+
+/** 规范化 Authenticode 证书 SHA-1 指纹；非法值返回空字符串。 */
+function normalizeThumbprint(value) {
+  const text = String(value == null ? "" : value)
+    .replace(/[\s:]/g, "")
+    .toLowerCase();
+  return /^[a-f0-9]{40}$/.test(text) ? text : "";
+}
+
+/** 规范化指纹白名单：支持字符串（逗号/空白分隔）或字符串数组。 */
+function normalizeThumbprintList(value) {
+  const items = Array.isArray(value) ? value : [value];
+  const result = [];
+  for (const item of items) {
+    if (typeof item !== "string") continue;
+    for (const part of item.split(/[\s,]+/)) {
+      const thumbprint = normalizeThumbprint(part);
+      if (thumbprint && !result.includes(thumbprint)) result.push(thumbprint);
+    }
+  }
+  return result;
+}
+
+/**
+ * 计算 Authenticode 签名校验结果。
+ * Valid（受系统信任的 CA 证书）直接放行；UnknownError（自签名）按指纹白名单、
+ * 当前运行版本指纹或允许的 subject-only 模式判定。
+ */
+function evaluateAuthenticodeSignature(signature, policy = {}) {
+  const sig = signature && typeof signature === "object" ? signature : {};
+  const options = policy && typeof policy === "object" ? policy : {};
+  const expectedSubject = String(options.expectedSubject == null ? "" : options.expectedSubject).trim();
+  if (!expectedSubject) {
+    return { ok: false, error: "签名校验失败：未配置 desktop.updateSignerSubject" };
+  }
+  const subject = String(sig.subject == null ? "" : sig.subject).trim();
+  if (!subject || !wildcardMatch(subject, expectedSubject)) {
+    return { ok: false, error: "签名校验失败：签名者 " + (subject || "（空）") + " 与配置不匹配" };
+  }
+  if (sig.status === "Valid") {
+    return { ok: true, mode: "trusted" };
+  }
+  if (sig.status === "UnknownError") {
+    const actualThumbprint = normalizeThumbprint(sig.thumbprint);
+    const configured = normalizeThumbprintList(options.expectedThumbprints);
+    if (configured.length > 0) {
+      if (actualThumbprint && configured.includes(actualThumbprint)) {
+        return { ok: true, mode: "pinned" };
+      }
+      return {
+        ok: false,
+        error: "签名校验失败：证书指纹不匹配（实际 " + (actualThumbprint || "无") + "）",
+      };
+    }
+    const current = normalizeThumbprint(options.currentThumbprint);
+    if (current) {
+      if (actualThumbprint === current) {
+        return { ok: true, mode: "self-pinned" };
+      }
+      return {
+        ok: false,
+        error:
+          "签名校验失败：证书指纹与当前运行版本不一致（实际 " +
+          (actualThumbprint || "无") +
+          "，当前 " +
+          current +
+          "）。如需轮换开发证书，请在 config.json 的 desktop.updateSignerThumbprints 中配置过渡白名单。",
+      };
+    }
+    if (options.requireThumbprintForUnknownError === true) {
+      return { ok: false, error: "签名校验失败：无法获取可信指纹基准，拒绝未固定指纹的自签名包" };
+    }
+    return { ok: true, mode: "subject-only" };
+  }
+  return { ok: false, error: "签名校验失败：状态为 " + (sig.status ? String(sig.status) : "未知") };
+}
+
 /**
  * 解析 GNU sha256sum 输出。
  * 兼容 "hash  filename" 与 "hash *filename"，忽略空行和 # 注释。
@@ -664,6 +748,10 @@ module.exports = {
   isAllowedDownloadUrl,
   isGitHubDownloadUrl,
   normalizeSha256,
+  normalizeThumbprint,
+  normalizeThumbprintList,
+  wildcardMatch,
+  evaluateAuthenticodeSignature,
   normalizeRepoSlug,
   parseReleaseTagFromUrl,
   parseAtomLatestTag,

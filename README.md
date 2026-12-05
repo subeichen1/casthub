@@ -13,9 +13,9 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Android%20TV%20%7C%20DLNA-0ea5e9" alt="Windows / Android TV / DLNA" />
 </p>
 
-CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控制台和 Android TV 客户端** 三部分组成。它可以把电脑上的本地视频直接投到电视播放，不需要数据线，不需要 U 盘，也不会上传云端。对于不能安装 App 的电视，CastHub 还提供 DLNA/UPnP 降级模式，尽可能覆盖更多家庭设备。内置电视助手可通过 ADB 一键安装官方 CastHub TV 电视端，也能管理 Aerial、红果短剧 TV、TVBox 等电视应用，并为 TCL / 雷鸟等品牌提供 U 盘与多屏互动安装指引；设备配对信息持久化，电视或 PC 重启后自动重连；投屏前可选择内嵌或外挂字幕（简中、繁中、英文等），配对码变化后只需输入电视当前显示的新码即可恢复原设备。
+CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控制台和 Android TV 客户端** 三部分组成。它可以把电脑上的本地视频直接投到电视播放，不需要数据线，不需要 U 盘，也不会上传云端。对于不能安装 App 的电视，CastHub 还提供 DLNA/UPnP 降级模式，尽可能覆盖更多家庭设备。内置电视助手可通过 ADB 一键安装官方 CastHub TV 电视端，也能管理 Aerial、红果短剧 TV、TVBox 等电视应用，并为 TCL / 雷鸟等品牌提供 U 盘与多屏互动安装指引；设备配对信息持久化，电视或 PC 重启后自动重连；投屏前可选择音轨与内嵌/外挂字幕（简中、繁中、英文等），配对码变化后只需输入电视当前显示的新码即可恢复原设备。
 
-**English** — CastHub is an open-source, self-hosted LAN casting tool that streams local videos from your PC to Android TV and DLNA-enabled TVs. No cables, USB drives, or cloud uploads required. It also includes the official CastHub TV receiver, an ADB-powered TV app assistant with TCL multiscreen guidance, persistent pairing, subtitle-track selection before casting, and one-code re-pairing recovery.
+**English** — CastHub is an open-source, self-hosted LAN casting tool that streams local videos from your PC to Android TV and DLNA-enabled TVs. No cables, USB drives, or cloud uploads required. It also includes the official CastHub TV receiver, an ADB-powered TV app assistant with TCL multiscreen guidance, persistent pairing, audio and subtitle-track selection before casting, and one-code re-pairing recovery.
 
 ![CastHub 浏览器控制台](docs/console-playing.png)
 
@@ -28,6 +28,7 @@ CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控
 | **本地投屏** | 浏览器控制台浏览媒体库，一键把视频投到电视；支持播放、暂停、拖动进度和停止。 |
 | **DLNA 兼容** | 电视装不了 App 时，自动发现并驱动电视自带的 DLNA/UPnP 播放器。 |
 | **字幕选择** | 投屏前可选择内嵌或外挂字幕（简中、繁中、英文等），APP 与 DLNA 会分别提示电视实际支持的轨道。 |
+| **音轨选择** | 投屏前可选择自动或具体音轨（按语言、标题、编码识别）；APP 由电视端 ExoPlayer 原生切换，DLNA 由中枢无损封装选中音轨，存在可解码的 AAC 等音轨时可避开 DTS 无声问题。 |
 | **播放历史** | 按文件路径保存播放位置；再次投同一文件默认续播，可从控制台管理历史。 |
 | **Windows 桌面端** | 免安装 portable 版，双击即用，可放 U 盘携带；支持同目录 `config.json`。 |
 | **Android TV 客户端** | Kotlin + Media3/ExoPlayer 原生播放，支持遥控器操作与 8 位安全配对码；配对信息持久化，电视/PC 重启后自动重连。 |
@@ -343,6 +344,7 @@ tv-app/app/build/outputs/apk/release/app-release.apk
 - **拖动精度受电视影响**：进度条 seek 会转成电视的 AVTransport Seek，实际落点和响应速度由电视实现决定。
 - **断点续播**：已支持；中枢在 Play 后等待 1 秒再发 Seek，实际落点与响应速度由电视实现决定。
 - **mkv / avi 可能不被电视接受**：部分电视 DLNA 渲染器只支持 mp4 等有限封装；这是已知边界，本项目不做转码补救。
+- **音轨切换依赖 ffmpeg/ffprobe**：DLNA 通过 ffmpeg 无损封装锁定音轨，不转码；如果片源只有电视不支持的音轨（例如单条 DTS），仍然无法出声。
 - **状态有最多数秒延迟**：中枢每 1s 轮询一次电视状态，界面显示可能比电视实际状态慢数秒。
 
 ### 字幕格式与厂商 profile
@@ -371,13 +373,21 @@ Samsung 场景还会在 `/media` 的 GET/HEAD 响应加 `CaptionInfo.sec: <完�
 
 投屏前选择具体字幕轨时：APP 由电视端 ExoPlayer 原生渲染内嵌文本轨（ASS/SSA/SRT/WebVTT/TTML/mov_text）；Media3 1.3.1 不支持 PGS/DVB/VobSub 等图片字幕，服务端会标记为 APP 不可选，显式选择会明确报错。外挂轨由中枢通过签名 URL 提供并统一为 `application/x-subrip`；DLNA 内嵌文本轨由中枢抽取 SRT，内嵌图片轨（PGS/VobSub 等）不可选并显示原因。字幕只在投屏开始时生效，播放中不能切换。
 
+### 音轨选择（APP 与 DLNA）
+
+控制台文件行的「投屏/加入队列」会先弹出「投屏设置」：上半部分为音轨，默认「自动（推荐）」，也可选择具体的内嵌音轨；每条音轨按语言、标题、编码、声道显示（例如「内嵌 · 国语 · AC3 · 立体声 · 默认」）。
+
+- **APP 投屏**：中枢把选中的 ffprobe 音轨序号与音频流顺序（`audioIndex`）下发给电视端，由 ExoPlayer 通过 `TrackSelectionOverride` 原生切换，不改媒体文件；`audioIndex` 可避免 MP4/MKV 容器 track id 与 ffprobe 序号不一致时选错同语言音轨。电视能否解码/透传仍取决于电视硬件与系统。
+- **DLNA 投屏**：中枢用 ffmpeg 做无损封装（`-map 0:v:0 -map 0:<音轨序号> -c copy`）生成锁定音轨的缓存副本，再交给电视播放；若同时选择了内嵌字幕，会生成去字幕副本并抽取 SRT，避免电视自行选错音轨或叠字幕；若字幕处理失败但已锁定音轨，则回退为保留内嵌字幕的锁定音轨副本。
+- 音轨与字幕都只在投屏开始时生效，播放中不切换；DLNA 音轨切换依赖 ffmpeg/ffprobe，缺失时界面会禁用该选项并提示。缓存与字幕副本共用 `data/cache/embedded-subtitles` 及 7 天清理策略。
+
 ### 播放队列与自动连播（仅 DLNA）
 
 选中 DLNA 设备后，媒体库的每个视频行会出现「加入队列」按钮。队列为空时，第一次加入会作为第 1 项立即开始播放；队列已有内容时，新视频只追加到队尾，不打断当前播放，点击顺序就是播放顺序。右侧「播放队列」面板显示序号、文件名、当前项高亮以及「正在播放 2/5」等状态，提供「开始播放/继续队列」「移除」「清空」操作；当前播放项不允许移除，需先停止，清空时若正在播放会先停止再清空。
 
 自动连播完全由服务器执行，不依赖 PC 页面是否打开；PC 刷新或断开后队列继续播放。当前项自然结束后等待 `DLNA_AUTO_NEXT_DELAY_MS`（默认 1500ms，须为正整数，非法值按默认处理）自动播放下一项；最后一项结束后队列显示「队列已完成」，停在最后一项，不循环、不重复投最后一项。手动停止只停止当前播放并把队列置为暂停，保留队列，不会自动跳下一项；再次点「开始播放/继续队列」从当前项从头播放（第一项首次开始仍可沿用既有断点续播逻辑）。
 
-普通「投屏/从头」是单文件操作：如果该 DLNA 设备已有队列，会先清空队列再按原逻辑投屏，避免旧队列在后台继续跳。队列只保存在服务器进程内存中，服务重启后清空；队列项保存媒体库相对路径、显示名以及入队时选择的字幕模式/字幕轨，真正播放时才生成签名 URL。队列内每一项都独立走现有的 DLNA 字幕准备流程，自动连播沿用该项入队时选择的字幕，仍然保证任何时刻最多只向电视输出一条字幕。
+普通「投屏/从头」是单文件操作：如果该 DLNA 设备已有队列，会先清空队列再按原逻辑投屏，避免旧队列在后台继续跳。队列只保存在服务器进程内存中，服务重启后清空；队列项保存媒体库相对路径、显示名以及入队时选择的音轨/字幕模式/字幕轨，真正播放时才生成签名 URL。队列内每一项都独立走现有的 DLNA 音轨与字幕准备流程，自动连播沿用该项入队时选择的音轨和字幕，仍然保证任何时刻最多只向电视输出一条字幕。
 
 ### 设备如何出现
 
@@ -592,6 +602,7 @@ node scripts/e2e-dlna.mjs   # fake-dlna + 中枢，DLNA 降级流程
 node --import tsx scripts/e2e-subtitles.mjs # 多格式字幕解析 + /api/subtitle + /media
 node --import tsx scripts/e2e-embedded-subtitles.mjs # 内嵌字幕三模式 + 缓存路由 + DLNA DIDL
 node --import tsx scripts/e2e-subtitle-tracks.mjs # 字幕轨清单 + getSubtitles + APP/DLNA 指定轨道
+node --import tsx scripts/e2e-audio-tracks.mjs # 音轨清单 + getAudioTracks + APP/DLNA 指定音轨 + ffmpeg 音轨副本
 npm run e2e-queue   # DLNA 播放队列 + 自动连播 + 停止/清空
 npm run e2e-tv-desktop # 电视助手：fake adb 覆盖 Aerial 安装/未授权/厂商拒绝/还原 + CastHub TV 官方电视端安装/卸载 + 红果三变体安装与共存 + TVBox 六变体（共享包名）+ 按系统属性自动匹配变体
 npm run e2e-tv-release # TV release 解析：Tag 过滤 / 自动匹配 / 大小上限
@@ -616,30 +627,28 @@ curl -H "x-casthub-token: $TOKEN" http://127.0.0.1:9420/api/files
 curl -H "x-casthub-token: $TOKEN" -r 0-1023 http://127.0.0.1:9420/media/test.mp4
 ```
 
-CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执行 `npm ci`、类型检查、构建、生产与开发依赖审计（`npm audit --audit-level=high`）和十四条 e2e（App 投屏、设备配对持久化、DLNA、播放历史、字幕、内嵌字幕、字幕轨选择、播放队列、投屏超时、电视助手、TV release、TV catalog、TV network、安全），并构建 Android debug APK；发布由 `.github/workflows/release.yml` 使用签名材料产出带 `checksums.txt` 的 Release。
+CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执行 `npm ci`、类型检查、构建、生产与开发依赖审计（`npm audit --audit-level=high`）和十五条 e2e（App 投屏、设备配对持久化、DLNA、播放历史、字幕、内嵌字幕、字幕轨选择、音轨选择、播放队列、投屏超时、电视助手、TV release、TV catalog、TV network、安全），并构建 Android debug APK；发布由 `.github/workflows/release.yml` 使用签名材料产出带 `checksums.txt` 的 Release。
 
 ## 常见问题
 
 1. **Windows 首次运行弹防火墙授权必须允许（端口 9420 入站）**。不允许的话，浏览器可能能打开控制台，但电视拉不到媒体流。
 2. **手动打开控制台时建议使用 PC 的局域网 IP**（`http://<PC 局域网 IP>:9420`）；桌面版会自动打开本地控制台并通过 `PUBLIC_BASE_URL`/网卡探测生成电视可访问的媒体地址。若电视仍提示无法播放，请检查 `MEDIA_BASE` 是否是 PC 的局域网 IP。
 3. **电视与 PC 必须同网段**。路由器 AP 隔离 / 访客网络会导致彼此连不上；请关闭 AP 隔离或使用同一普通 Wi-Fi。
-4. **有画面无声音 = 片源大概率是 DTS 音轨**。属已知边界，不是 bug；换 AAC 音轨的片源即可。
+4. **有画面无声音 = 片源大概率是 DTS 音轨**。在「投屏设置」中切换到电视能解码的 AAC/其他音轨即可；若片源只有 DTS 一条音轨，仍只能换片源。
 5. **DLNA 搜索不到设备**。确认电视与 PC 同网段，必要时用 `DLNA_SEED` 注入 `device.xml` 地址。
 
 ## 已知边界
 
 - 无转码、无多用户；当前播放状态存内存；设备配对记录持久化在本地 `data/devices.json`，中枢重启后自动恢复并重连；播放历史同样持久化在本地 `data/`（SQLite，安装失败时 JSON 降级）。
 - 主线不做 SSDP/mDNS/二维码/屏幕镜像，首次配对靠手输地址 + 8 位码，之后自动重连；DLNA 兼容模式作为降级路径。
-- DTS 等电视不支持的音轨只能换片源，本项目不转码。
+- 音轨选择在 APP 端依赖电视解码/透传能力，DLNA 端依赖 ffmpeg/ffprobe 无损封装；只有 DTS 等不可解码音轨且没有其他音轨时仍只能换片源，本项目不做音频转码。
 - 本项目面向家庭局域网，不建议直接暴露到公网。控制面使用控制台令牌鉴权，媒体流使用 HMAC 签名 URL；信任边界与安全验收要求见 [SECURITY.md](SECURITY.md)。第三方 TV 应用下载的 SHA-256 强校验、镜像域名限制与 GitHub Token 凭据隔离统一见 [下载安全与容错边界](#下载安全与容错边界)。
 
 ## 文档
 
 - [PROTOCOL.md](PROTOCOL.md)：WS 协议与 REST 规范（实现唯一依据）
-- [PUBLISH.md](PUBLISH.md)：GitHub 发布手册与发布记录
-- [BLOCKERS.md](BLOCKERS.md)：当前环境无法执行、需人工补充的事项
-- [DEVIATIONS.md](DEVIATIONS.md)：对锁定决策 / 依赖白名单的说明
-- [REPORT.md](REPORT.md)：最终验收报告（含各 Phase 门禁输出）
+- [SECURITY.md](SECURITY.md)：安全模型、信任边界与发布基线
+- [CHANGELOG.md](CHANGELOG.md)：版本更新记录
 
 ## 许可证
 

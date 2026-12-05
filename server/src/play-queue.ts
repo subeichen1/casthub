@@ -10,6 +10,8 @@ export interface QueueItem {
   subtitleMode?: QueueSubtitleMode;
   /** 字幕轨 ID（embedded:<streamIndex> / external:<base64url>）；省略表示自动。 */
   subtitleTrack?: string;
+  /** 音轨 ID（embedded:<streamIndex>）；省略表示自动。 */
+  audioTrack?: string;
 }
 
 export type QueueState = "idle" | "playing" | "switching" | "paused" | "completed";
@@ -97,6 +99,7 @@ export class PlayQueue {
       name: item.name,
       ...(item.subtitleMode ? { subtitleMode: item.subtitleMode } : {}),
       ...(item.subtitleTrack ? { subtitleTrack: item.subtitleTrack } : {}),
+      ...(item.audioTrack ? { audioTrack: item.audioTrack } : {}),
     });
     // 已完成队列追加新项后，下一次“继续队列”应从新项开始，而不是重播最后一项。
     if (q.state === "completed") {

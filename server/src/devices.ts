@@ -16,6 +16,18 @@ const MAX_DEVICE_NAME_LENGTH = 64;
 const MAX_DEVICE_STORE_BYTES = 512 * 1024;
 export const PROTOCOL_VERSION = 1;
 
+/** 随 play 指令下发给电视端的音轨选择。 */
+export interface DevicePlayAudio {
+  /** embedded：由电视从视频内嵌音轨中选择。 */
+  source: "embedded";
+  streamIndex: number;
+  /** 在所有音频流中的顺序（0 开始），避免容器 track id 与 ffprobe 序号不一致。 */
+  audioIndex: number;
+  language?: string;
+  title?: string;
+  codec?: string | null;
+}
+
 /** 随 play 指令下发给电视端的字幕选择。 */
 export interface DevicePlaySubtitle {
   /** embedded：由电视从视频内嵌轨中选择；external：加载 url；off：禁用字幕。 */
@@ -84,7 +96,7 @@ function toView(device: Device): DeviceView {
     type: "casthub",
     deviceName: device.deviceName,
     volume: null,
-    pairingInvalid: device.fatalTokenError
+    pairingInvalid: device.fatalTokenError,
   };
 }
 
@@ -151,7 +163,7 @@ export class DeviceManager {
       heartbeatTimer: null,
       helloTimer: null,
       reconnectDelay: INITIAL_RECONNECT_MS,
-      lastSeenAt: 0
+      lastSeenAt: 0,
     };
     this.devices.set(device.id, device);
     this.savePersistedDevices();
@@ -214,8 +226,16 @@ export class DeviceManager {
     title: string,
     mimeType: string,
     subtitle?: DevicePlaySubtitle,
+    audio?: DevicePlayAudio,
   ): boolean {
-    return this.send(id, { type: "play", url, title, mimeType, ...(subtitle ? { subtitle } : {}) });
+    return this.send(id, {
+      type: "play",
+      url,
+      title,
+      mimeType,
+      ...(subtitle ? { subtitle } : {}),
+      ...(audio ? { audio } : {}),
+    });
   }
 
   control(id: string, action: ControlAction, positionMs?: number): boolean {
@@ -303,7 +323,9 @@ export class DeviceManager {
   private sendLegacyHello(device: Device): void {
     if (!device.ws || device.ws.readyState !== WebSocket.OPEN) return;
     try {
-      device.ws.send(JSON.stringify({ type: "hello", version: PROTOCOL_VERSION, token: device.token, clientId: this.clientId }));
+      device.ws.send(
+        JSON.stringify({ type: "hello", version: PROTOCOL_VERSION, token: device.token, clientId: this.clientId }),
+      );
     } catch (error) {
       console.error(`[devices] 发送 hello 失败: ${(error as Error).message}`);
     }
@@ -313,8 +335,16 @@ export class DeviceManager {
   private sendChallengeHello(device: Device, nonce: string): void {
     if (!device.ws || device.ws.readyState !== WebSocket.OPEN) return;
     try {
-      const proof = pbkdf2Sync(device.token, nonce + ":" + this.clientId + ":" + PROTOCOL_VERSION, 100000, 32, "sha1").toString("base64url");
-      device.ws.send(JSON.stringify({ type: "hello", version: PROTOCOL_VERSION, clientId: this.clientId, challenge: nonce, proof }));
+      const proof = pbkdf2Sync(
+        device.token,
+        nonce + ":" + this.clientId + ":" + PROTOCOL_VERSION,
+        100000,
+        32,
+        "sha1",
+      ).toString("base64url");
+      device.ws.send(
+        JSON.stringify({ type: "hello", version: PROTOCOL_VERSION, clientId: this.clientId, challenge: nonce, proof }),
+      );
     } catch (error) {
       console.error(`[devices] 发送 challenge hello 失败: ${(error as Error).message}`);
     }
@@ -346,7 +376,7 @@ export class DeviceManager {
     try {
       ws = new WebSocket(device.address, {
         maxPayload: MAX_TV_MESSAGE_BYTES,
-        handshakeTimeout: 10_000
+        handshakeTimeout: 10_000,
       });
     } catch (error) {
       console.error(`[devices] 创建连接失败 ${device.address}: ${(error as Error).message}`);
@@ -480,7 +510,7 @@ export class DeviceManager {
       this.onTvStatus?.(device.id, {
         state: allowed.includes(state) ? state : "idle",
         positionMs: Number.isFinite(Number(msg.positionMs)) ? Math.max(0, Number(msg.positionMs)) : 0,
-        durationMs: Number.isFinite(Number(msg.durationMs)) ? Math.max(0, Number(msg.durationMs)) : 0
+        durationMs: Number.isFinite(Number(msg.durationMs)) ? Math.max(0, Number(msg.durationMs)) : 0,
       });
       return;
     }
@@ -561,7 +591,7 @@ export class DeviceManager {
         heartbeatTimer: null,
         helloTimer: null,
         reconnectDelay: INITIAL_RECONNECT_MS,
-        lastSeenAt: 0
+        lastSeenAt: 0,
       });
     }
     if (skipped > 0) console.warn(`[devices] 已跳过 ${skipped} 条无效配对记录`);
@@ -576,8 +606,8 @@ export class DeviceManager {
         id: device.id,
         address: device.address,
         token: device.token,
-        deviceName: device.deviceName
-      }))
+        deviceName: device.deviceName,
+      })),
     };
     const tempFile = this.storeFile + ".tmp";
     try {

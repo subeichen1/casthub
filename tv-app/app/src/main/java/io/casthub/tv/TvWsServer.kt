@@ -252,11 +252,25 @@ class TvWsServer(
                             streamIndex = subtitleJson.optInt("streamIndex", -1)
                         )
                     }
+                    val audioJson = json.optJSONObject("audio")
+                    val audio = if (audioJson == null) {
+                        null
+                    } else {
+                        PlayAudio(
+                            source = audioJson.optString("source", ""),
+                            streamIndex = audioJson.optInt("streamIndex", -1),
+                            audioIndex = audioJson.optInt("audioIndex", -1),
+                            language = audioJson.optString("language", ""),
+                            title = audioJson.optString("title", ""),
+                            codec = audioJson.optString("codec", "")
+                        )
+                    }
                     val command = PlayCommand(
                         json.optString("url", ""),
                         json.optString("title", ""),
                         json.optString("mimeType", ""),
-                        subtitle
+                        subtitle,
+                        audio
                     )
                     if (!command.url.startsWith("http://") && !command.url.startsWith("https://")) {
                         sendSafe(conn, Protocol.error("BAD_URL", "只允许 http/https 媒体地址"))
@@ -265,6 +279,19 @@ class TvWsServer(
                     if (command.title.length > 512 || command.mimeType.length > 128) {
                         sendSafe(conn, Protocol.error("BAD_MESSAGE", "播放参数过长"))
                         return
+                    }
+                    if (audio != null) {
+                        if (audio.source != "embedded" || audio.streamIndex < 0) {
+                            sendSafe(conn, Protocol.error("BAD_MESSAGE", "音轨参数无效"))
+                            return
+                        }
+                        if (audio.language.length > 32 || audio.title.length > 512 ||
+                            audio.codec.length > 64 || audio.streamIndex > 1024 ||
+                            audio.audioIndex < -1 || audio.audioIndex > 1024
+                        ) {
+                            sendSafe(conn, Protocol.error("BAD_MESSAGE", "音轨参数过长"))
+                            return
+                        }
                     }
                     if (subtitle != null) {
                         if (subtitle.source != "off" && subtitle.source != "external" && subtitle.source != "embedded") {
@@ -289,7 +316,14 @@ class TvWsServer(
                         }
                     }
                     mainHandler.post {
-                        PlayerActivity.launch(context, command.url, command.title, command.mimeType, command.subtitle)
+                        PlayerActivity.launch(
+                            context,
+                            command.url,
+                            command.title,
+                            command.mimeType,
+                            command.subtitle,
+                            command.audio
+                        )
                     }
                 }
                 Protocol.TYPE_PAUSE -> mainHandler.post { controller?.pause() }

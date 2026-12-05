@@ -27,12 +27,50 @@
     }
     header {
       display: flex;
-      align-items: baseline;
+      align-items: center;
+      flex-wrap: wrap;
       gap: 16px;
       padding: 22px 28px 10px;
     }
     header h1 { margin: 0; font-size: 28px; color: var(--blue); letter-spacing: 0.5px; }
     header .sub { color: var(--muted); font-size: 14px; }
+    header #connState { margin-left: auto; }
+    .tab-nav {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-left: 8px;
+    }
+    .tab-btn {
+      border: 1px solid transparent;
+      border-radius: 9px;
+      background: transparent;
+      color: var(--muted);
+      padding: 8px 14px;
+      font-size: 13px;
+      line-height: 1;
+    }
+    .tab-btn:hover { background: var(--panel-2); color: var(--text); filter: none; }
+    .tab-btn.active {
+      border-color: rgba(59, 130, 246, 0.55);
+      background: rgba(59, 130, 246, 0.16);
+      color: #bfdbfe;
+    }
+    .tab-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--cyan);
+      margin-left: 6px;
+      vertical-align: middle;
+      box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.18);
+    }
+    .tab-dot[hidden] { display: none !important; }
+    .tab-pane[hidden] { display: none !important; }
+    .tab-single { display: flex; flex-direction: column; gap: 16px; max-width: 780px; margin: 0 auto; padding: 12px 24px 24px; }
+    .panel[hidden] { display: none !important; }
     .layout {
       display: grid;
       grid-template-columns: 330px minmax(480px, 1fr) 330px;
@@ -336,6 +374,9 @@
     .subtitle-option .detail { display: block; color: var(--muted); font-size: 11px; line-height: 1.5; margin-top: 3px; }
     .subtitle-option.disabled { opacity: 0.55; cursor: not-allowed; }
     .subtitle-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+    .settings-section { margin-top: 14px; }
+    .settings-section .subtitle-options { margin: 8px 0 0; }
+    .settings-section-title { color: #cbd5e1; font-size: 13px; font-weight: 600; }
     .dlna-options select {
       margin-left: auto;
       max-width: 62%;
@@ -352,6 +393,10 @@
       .file-list { max-height: 420px; }
     }
     @media (max-width: 720px) {
+      header { padding: 16px 16px 8px; gap: 10px; }
+      .tab-nav { width: 100%; margin-left: 0; order: 3; }
+      .tab-btn { flex: 1; padding: 9px 8px; }
+      .tab-single { padding: 8px 12px 16px; }
       .file-row {
         grid-template-columns: 22px minmax(0, 1fr) auto;
         grid-template-areas:
@@ -383,9 +428,15 @@
   <header>
     <h1>CastHub</h1>
     <span class="sub">局域网投屏控制台</span>
+    <nav class="tab-nav" role="tablist" aria-label="功能导航">
+      <button id="tabBtnCast" class="tab-btn active" type="button" role="tab" data-tab="cast" aria-selected="true" aria-controls="tabPaneCast">投屏播放</button>
+      <button id="tabBtnTvAssistant" class="tab-btn" type="button" role="tab" data-tab="tv-assistant" aria-selected="false" aria-controls="tabPaneTvAssistant">电视助手</button>
+      <button id="tabBtnSettings" class="tab-btn" type="button" role="tab" data-tab="settings" aria-selected="false" aria-controls="tabPaneSettings">设置<span id="settingsTabDot" class="tab-dot" hidden></span></button>
+    </nav>
     <span id="connState" class="conn-state">正在连接中枢…</span>
   </header>
 
+  <div id="tabPaneCast" class="tab-pane" role="tabpanel" aria-labelledby="tabBtnCast">
   <div id="dlnaBanner" class="dlna-banner" hidden>
     ⚠ 降级模式（DLNA）：字幕为厂商扩展尽力而为，进度拖动精度依赖电视实现；断点续播已支持
   </div>
@@ -420,74 +471,7 @@
       </div>
     </section>
 
-    <section id="desktopSettingsPanel" class="panel" hidden>
-      <div class="panel-head">
-        <h2>桌面设置</h2>
-        <span id="desktopVersion" class="desktop-version"></span>
-      </div>
-      <div class="desktop-settings-row">
-        <label><input id="autoStartToggle" type="checkbox" /> 开机自启</label>
-      </div>
-      <div class="desktop-settings-actions">
-        <button id="desktopCheckUpdatesBtn" class="secondary small">检查更新</button>
-        <button id="desktopInstallUpdateBtn" class="secondary small" hidden>立即更新</button>
-        <span id="updateStatus" class="hint" style="margin-top:0"></span>
-      </div>
-      <div class="hint">仅桌面版显示。portable 版开启自启后请勿移动 exe，移动后启动项会失效。</div>
-    </section>
 
-    <section id="tvDesktopPanel" class="panel" hidden>
-      <div class="panel-head">
-        <h2>电视助手</h2>
-        <span id="tvDesktopAdbStatus" class="tv-desktop-head-status"></span>
-      </div>
-      <div class="hint" style="margin-top:0" id="tvDesktopIntro">把电视桌面换成 Apple TV 风格（Aerial 开源项目），或安装 CastHub TV、红果短剧等电视应用。需要先在电视上开启 ADB 调试，并按电视提示允许调试授权。</div>
-      <div class="tv-desktop-row">
-        <label for="tvDesktopApp">应用</label>
-        <select id="tvDesktopApp"></select>
-      </div>
-      <div class="tv-desktop-row" id="tvDesktopVariantRow" hidden>
-        <label for="tvDesktopVariant">安装包版本</label>
-        <select id="tvDesktopVariant"></select>
-      </div>
-      <div class="tv-desktop-row">
-        <label for="tvDesktopDevice">目标电视</label>
-        <select id="tvDesktopDevice">
-          <option value="">暂无可用设备</option>
-        </select>
-      </div>
-      <div id="tvDesktopMeta" class="tv-desktop-meta"></div>
-      <div id="tvDesktopBrandTip" class="tv-desktop-brand-tip" hidden></div>
-      <div id="tvDesktopGuide" class="tv-desktop-guide" hidden></div>
-      <button id="tvDesktopMultiscreenBtn" class="secondary small" style="margin-top:10px" hidden>没有 U 盘？用多屏互动推送</button>
-      <div class="tv-desktop-actions">
-        <button id="tvDesktopInstallBtn">一键安装桌面</button>
-        <button id="tvDesktopUninstallBtn" class="secondary" disabled>还原原桌面</button>
-      </div>
-      <div id="tvDesktopProgress" class="tv-desktop-progress" hidden><span></span></div>
-      <div id="tvDesktopStatus" class="tv-desktop-status"></div>
-      <details id="tvDesktopStepsWrap" class="tv-desktop-steps" hidden>
-        <summary>执行明细</summary>
-        <div id="tvDesktopSteps"></div>
-      </details>
-      <details class="tv-desktop-steps">
-        <summary>装指定版本 / 手动安装</summary>
-        <div class="tv-desktop-row">
-          <input id="tvDesktopCustomUrl" type="text" placeholder="自定义 APK 地址（仅支持 https://）" />
-        </div>
-        <div class="hint">留空则使用 GitHub 最新正式版。海信、TCL、小米等品牌还有额外系统设置，官方还原脚本见下方命令。</div>
-        <div class="tv-desktop-row">
-          <button id="tvDesktopCopyRestoreBtn" class="secondary small">复制官方还原命令</button>
-        </div>
-      </details>
-      <div class="hint" id="tvDesktopFooterHint">安装包不随 CastHub 分发，安装时从 GitHub 官方发布页（或官网镜像）下载；提供 SHA-256 时强制校验，未提供时会在开始前要求确认来源可信。adb 缺失时可点下方按钮查看下载地址。还原只做通用步骤，品牌定制项请用官方脚本。</div>
-      <div class="hint">面板会读取电视上已装的应用版本并提示是否有新版本（不会自动升级，重新安装即为升级）。「刷新」会绕过 10 分钟的发布信息缓存。</div>
-      <div class="hint" id="tvDesktopAppNotice" hidden></div>
-      <div class="tv-desktop-row">
-        <button id="tvDesktopPlatformToolsBtn" class="secondary small">adb 下载地址</button>
-        <button id="tvDesktopRefreshBtn" class="secondary small">刷新</button>
-      </div>
-    </section>
     </div>
 
     <section class="panel">
@@ -507,6 +491,7 @@
       <h2>播放控制</h2>
       <div id="playerTitle" class="player-title">未在播放</div>
       <span id="stateBadge" class="state-badge">idle</span>
+      <div id="castPreparingHint" class="hint" hidden style="margin-top:0;margin-bottom:8px;color:var(--cyan)"></div>
       <div class="progress-wrap">
         <input id="seekSlider" type="range" min="0" max="1000" value="0" step="1" />
         <div class="time-row"><span id="positionText">00:00</span><span id="durationText">00:00</span></div>
@@ -542,36 +527,128 @@
       </div>
       <div class="hint">仅 DLNA 设备支持排队；自动连播由服务器执行，关闭或刷新页面不影响。</div>
     </section>
-    <section id="networkSettingsPanel" class="panel" hidden>
-      <div class="panel-head">
-        <h2>网络设置</h2>
-        <span id="networkEnvHint" class="desktop-version"></span>
-      </div>
-      <div class="network-settings-grid">
-        <label for="networkProxy">HTTP(S) 代理</label>
-        <input id="networkProxy" type="text" autocomplete="off" placeholder="http://127.0.0.1:7890（留空直连；支持系统代理环境变量）" />
-        <label for="networkGithubMirror">GitHub 镜像</label>
-        <input id="networkGithubMirror" type="text" autocomplete="off" placeholder="https://ghproxy.example.com（留空不使用）" />
-        <label for="networkCatalogUrl">目录地址</label>
-        <input id="networkCatalogUrl" type="text" autocomplete="off" placeholder="留空使用默认 catalog-data 地址" />
-        <label for="networkGithubToken">GitHub Token</label>
-        <input id="networkGithubToken" type="password" autocomplete="off" placeholder="留空保持不变" />
-      </div>
-      <label class="network-clear-token"><input id="networkClearGithubToken" type="checkbox" /> 清除已保存的 GitHub Token</label>
-      <div class="network-settings-actions">
-        <button id="networkSaveBtn" class="secondary small">保存网络设置</button>
-        <span id="networkSettingsStatus" class="hint"></span>
-      </div>
-      <div class="hint">用于拉取 GitHub Releases 与下载 APK。令牌不会回传到浏览器或写入日志；镜像仅适用于 GitHub 域名且仅在校验 SHA-256 时启用。环境变量（CASTHUB_PROXY / CASTHUB_GITHUB_MIRROR / CASTHUB_GITHUB_TOKEN / CASTHUB_CATALOG_URL）优先于此处配置。</div>
-    </section>
+
     </div>
   </main>
 
+  </div>
+
+  <div id="tabPaneTvAssistant" class="tab-pane" role="tabpanel" aria-labelledby="tabBtnTvAssistant" hidden>
+    <div class="tab-single">
+      <div id="tvDesktopLoading" class="panel empty">正在加载电视助手信息…</div>
+      <section id="tvDesktopPanel" class="panel" hidden>
+        <div class="panel-head">
+          <h2>电视助手</h2>
+          <span id="tvDesktopAdbStatus" class="tv-desktop-head-status"></span>
+        </div>
+        <div class="hint" style="margin-top:0" id="tvDesktopIntro">把电视桌面换成 Apple TV 风格（Aerial 开源项目），或安装 CastHub TV、红果短剧等电视应用。需要先在电视上开启 ADB 调试，并按电视提示允许调试授权。</div>
+        <div class="tv-desktop-row">
+          <label for="tvDesktopApp">应用</label>
+          <select id="tvDesktopApp"></select>
+        </div>
+        <div class="tv-desktop-row" id="tvDesktopVariantRow" hidden>
+          <label for="tvDesktopVariant">安装包版本</label>
+          <select id="tvDesktopVariant"></select>
+        </div>
+        <div class="tv-desktop-row">
+          <label for="tvDesktopDevice">目标电视</label>
+          <select id="tvDesktopDevice">
+            <option value="">暂无可用设备</option>
+          </select>
+        </div>
+        <div id="tvDesktopMeta" class="tv-desktop-meta"></div>
+        <div id="tvDesktopBrandTip" class="tv-desktop-brand-tip" hidden></div>
+        <div id="tvDesktopGuide" class="tv-desktop-guide" hidden></div>
+        <button id="tvDesktopMultiscreenBtn" class="secondary small" style="margin-top:10px" hidden>没有 U 盘？用多屏互动推送</button>
+        <div class="tv-desktop-actions">
+          <button id="tvDesktopInstallBtn">一键安装桌面</button>
+          <button id="tvDesktopUninstallBtn" class="secondary" disabled>还原原桌面</button>
+        </div>
+        <div id="tvDesktopProgress" class="tv-desktop-progress" hidden><span></span></div>
+        <div id="tvDesktopStatus" class="tv-desktop-status"></div>
+        <details id="tvDesktopStepsWrap" class="tv-desktop-steps" hidden>
+          <summary>执行明细</summary>
+          <div id="tvDesktopSteps"></div>
+        </details>
+        <details class="tv-desktop-steps">
+          <summary>装指定版本 / 手动安装</summary>
+          <div class="tv-desktop-row">
+            <input id="tvDesktopCustomUrl" type="text" placeholder="自定义 APK 地址（仅支持 https://）" />
+          </div>
+          <div class="hint">留空则使用 GitHub 最新正式版。</div>
+          <div id="tvDesktopLauncherRestoreWrap" hidden>
+            <div class="hint">海信、TCL、小米等品牌还有额外系统设置，官方还原脚本见下方命令。</div>
+            <div class="tv-desktop-row">
+              <button id="tvDesktopCopyRestoreBtn" class="secondary small">复制官方还原命令</button>
+            </div>
+          </div>
+        </details>
+        <div class="hint" id="tvDesktopFooterHint">安装包不随 CastHub 分发，安装时从 GitHub 官方发布页（或官网镜像）下载；提供 SHA-256 时强制校验，未提供时会在开始前要求确认来源可信。adb 缺失时可点下方按钮查看下载地址。还原只做通用步骤，品牌定制项请用官方脚本。</div>
+        <div class="hint">面板会读取电视上已装的应用版本并提示是否有新版本（不会自动升级，重新安装即为升级）。「刷新」会绕过 10 分钟的发布信息缓存。</div>
+        <div class="hint" id="tvDesktopAppNotice" hidden></div>
+        <div class="tv-desktop-row">
+          <button id="tvDesktopPlatformToolsBtn" class="secondary small">adb 下载地址</button>
+          <button id="tvDesktopRefreshBtn" class="secondary small">刷新</button>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div id="tabPaneSettings" class="tab-pane" role="tabpanel" aria-labelledby="tabBtnSettings" hidden>
+    <div class="tab-single">
+      <section id="desktopSettingsPanel" class="panel" hidden>
+        <div class="panel-head">
+          <h2>桌面设置</h2>
+          <span id="desktopVersion" class="desktop-version"></span>
+        </div>
+        <div class="desktop-settings-row">
+          <label><input id="autoStartToggle" type="checkbox" /> 开机自启</label>
+        </div>
+        <div class="desktop-settings-actions">
+          <button id="desktopCheckUpdatesBtn" class="secondary small">检查更新</button>
+          <button id="desktopInstallUpdateBtn" class="secondary small" hidden>立即更新</button>
+          <span id="updateStatus" class="hint" style="margin-top:0"></span>
+        </div>
+        <div class="hint">仅桌面版显示。portable 版开启自启后请勿移动 exe，移动后启动项会失效。</div>
+      </section>
+
+      <section id="networkSettingsPanel" class="panel" hidden>
+        <div class="panel-head">
+          <h2>网络设置</h2>
+          <span id="networkEnvHint" class="desktop-version"></span>
+        </div>
+        <div class="network-settings-grid">
+          <label for="networkProxy">HTTP(S) 代理</label>
+          <input id="networkProxy" type="text" autocomplete="off" placeholder="http://127.0.0.1:7890（留空直连；支持系统代理环境变量）" />
+          <label for="networkGithubMirror">GitHub 镜像</label>
+          <input id="networkGithubMirror" type="text" autocomplete="off" placeholder="https://ghproxy.example.com（留空不使用）" />
+          <label for="networkCatalogUrl">目录地址</label>
+          <input id="networkCatalogUrl" type="text" autocomplete="off" placeholder="留空使用默认 catalog-data 地址" />
+          <label for="networkGithubToken">GitHub Token</label>
+          <input id="networkGithubToken" type="password" autocomplete="off" placeholder="留空保持不变" />
+        </div>
+        <label class="network-clear-token"><input id="networkClearGithubToken" type="checkbox" /> 清除已保存的 GitHub Token</label>
+        <div class="network-settings-actions">
+          <button id="networkSaveBtn" class="secondary small">保存网络设置</button>
+          <span id="networkSettingsStatus" class="hint"></span>
+        </div>
+        <div class="hint">用于拉取 GitHub Releases 与下载 APK。令牌不会回传到浏览器或写入日志；镜像仅适用于 GitHub 域名且仅在校验 SHA-256 时启用。环境变量（CASTHUB_PROXY / CASTHUB_GITHUB_MIRROR / CASTHUB_GITHUB_TOKEN / CASTHUB_CATALOG_URL）优先于此处配置。</div>
+      </section>
+    </div>
+  </div>
+
   <div id="subtitleDialog" class="subtitle-modal" hidden>
     <div class="subtitle-modal-card" role="dialog" aria-modal="true" aria-labelledby="subtitleDialogTitle">
-      <h2 id="subtitleDialogTitle">选择字幕</h2>
+      <h2 id="subtitleDialogTitle">投屏设置</h2>
       <div id="subtitleDialogFile" class="subtitle-modal-file"></div>
-      <div id="subtitleDialogList" class="subtitle-options"></div>
+      <div class="settings-section">
+        <div class="settings-section-title">音轨</div>
+        <div id="subtitleDialogAudioList" class="subtitle-options"></div>
+      </div>
+      <div class="settings-section">
+        <div class="settings-section-title">字幕</div>
+        <div id="subtitleDialogList" class="subtitle-options"></div>
+      </div>
       <div id="subtitleDialogHint" class="hint"></div>
       <div class="subtitle-modal-actions">
         <button id="subtitleDialogCancel" class="secondary" type="button">取消</button>

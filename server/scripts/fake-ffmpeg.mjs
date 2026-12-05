@@ -8,6 +8,14 @@ if (args.includes("-version")) {
   console.log("fake-ffmpeg 1.0");
   process.exit(0);
 }
+console.log("FFMPEG_ARGS " + JSON.stringify(args));
+if (process.env.FAKE_FFMPEG_LOG) {
+  try {
+    fs.appendFileSync(process.env.FAKE_FFMPEG_LOG, JSON.stringify(args) + "\n");
+  } catch {
+    /* 测试日志失败不影响转码行为 */
+  }
+}
 const inputIndex = args.indexOf("-i");
 const input = inputIndex >= 0 ? args[inputIndex + 1] : "";
 const output = args[args.length - 1];
@@ -29,7 +37,7 @@ try {
     fs.writeFileSync(output, body, "utf8");
     process.exit(0);
   }
-  if (args.includes("-sn") && args.includes("copy")) {
+  if (args.includes("copy")) {
     fs.mkdirSync(path.dirname(output), { recursive: true });
     fs.copyFileSync(input, output);
     process.exit(0);

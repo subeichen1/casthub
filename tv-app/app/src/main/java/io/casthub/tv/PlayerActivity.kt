@@ -39,6 +39,12 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
         private const val EXTRA_SUBTITLE_TITLE = "extra_subtitle_title"
         private const val EXTRA_SUBTITLE_CODEC = "extra_subtitle_codec"
         private const val EXTRA_SUBTITLE_STREAM_INDEX = "extra_subtitle_stream_index"
+        private const val EXTRA_AUDIO_SOURCE = "extra_audio_source"
+        private const val EXTRA_AUDIO_STREAM_INDEX = "extra_audio_stream_index"
+        private const val EXTRA_AUDIO_INDEX = "extra_audio_index"
+        private const val EXTRA_AUDIO_LANGUAGE = "extra_audio_language"
+        private const val EXTRA_AUDIO_TITLE = "extra_audio_title"
+        private const val EXTRA_AUDIO_CODEC = "extra_audio_codec"
         private const val EXTERNAL_SUBTITLE_ID = "casthub-external-subtitle"
 
         fun launch(
@@ -46,7 +52,8 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
             url: String,
             title: String,
             mimeType: String,
-            subtitle: PlaySubtitle? = null
+            subtitle: PlaySubtitle? = null,
+            audio: PlayAudio? = null
         ) {
             val intent = Intent(context, PlayerActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -62,6 +69,14 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
                     putExtra(EXTRA_SUBTITLE_CODEC, subtitle.codec)
                     putExtra(EXTRA_SUBTITLE_STREAM_INDEX, subtitle.streamIndex)
                 }
+                if (audio != null) {
+                    putExtra(EXTRA_AUDIO_SOURCE, audio.source)
+                    putExtra(EXTRA_AUDIO_STREAM_INDEX, audio.streamIndex)
+                    putExtra(EXTRA_AUDIO_INDEX, audio.audioIndex)
+                    putExtra(EXTRA_AUDIO_LANGUAGE, audio.language)
+                    putExtra(EXTRA_AUDIO_TITLE, audio.title)
+                    putExtra(EXTRA_AUDIO_CODEC, audio.codec)
+                }
             }
             context.startActivity(intent)
         }
@@ -70,8 +85,10 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
     private lateinit var playerView: PlayerView
     private lateinit var player: ExoPlayer
     private var pendingSubtitle: PlaySubtitle? = null
+    private var pendingAudio: PlayAudio? = null
     private var embeddedSubtitleApplied = false
     private var externalSubtitleApplied = false
+    private var audioTrackApplied = false
     private val uiHandler = Handler(Looper.getMainLooper())
     private val statusTicker = object : Runnable {
         override fun run() {
@@ -139,6 +156,7 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
 
             override fun onTracksChanged(tracks: Tracks) {
                 applyPendingSubtitle(tracks)
+                applyPendingAudio(tracks)
             }
         })
 
@@ -173,10 +191,14 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
         val url = intent.getStringExtra(EXTRA_URL) ?: return
         val mimeType = intent.getStringExtra(EXTRA_MIME) ?: ""
         val subtitle = readSubtitle(intent)
+        val audio = readAudio(intent)
         pendingSubtitle = subtitle
+        pendingAudio = audio
         embeddedSubtitleApplied = false
         externalSubtitleApplied = false
+        audioTrackApplied = false
         resetSubtitleSelection()
+        resetAudioSelection()
 
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
         if (mimeType.isNotEmpty()) builder.setMimeType(mimeType)
@@ -215,10 +237,28 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
         )
     }
 
+    private fun readAudio(intent: Intent): PlayAudio? {
+        val source = intent.getStringExtra(EXTRA_AUDIO_SOURCE) ?: return null
+        return PlayAudio(
+            source = source,
+            streamIndex = intent.getIntExtra(EXTRA_AUDIO_STREAM_INDEX, -1),
+            audioIndex = intent.getIntExtra(EXTRA_AUDIO_INDEX, -1),
+            language = intent.getStringExtra(EXTRA_AUDIO_LANGUAGE) ?: "",
+            title = intent.getStringExtra(EXTRA_AUDIO_TITLE) ?: "",
+            codec = intent.getStringExtra(EXTRA_AUDIO_CODEC) ?: ""
+        )
+    }
+
     private fun resetSubtitleSelection() {
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .build()
+    }
+
+    private fun resetAudioSelection() {
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             .build()
     }
 
@@ -227,6 +267,64 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
             "embedded" -> applyPendingEmbeddedSubtitle(tracks)
             "external" -> applyPendingExternalSubtitle(tracks)
         }
+    }
+
+    private fun applyPendingAudio(tracks: Tracks) {
+        val audio = pendingAudio ?: return
+        if (audioTrackApplied) return
+        // 保留容器中的完整音频顺序：audioIndex 来自 ffprobe 音频流顺序，
+        // 比 Media3 的 Format.id 更可靠（不同容器的 track id 与 ffprobe index 并不等价）。
+        val allCandidates = mutableListOf<Pair<Tracks.Group, Int>>()
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (index in 0 until group.length) {
+                allCandidates.add(group to index)
+            }
+        }
+        if (allCandidates.isEmpty()) return
+        val supported = allCandidates.filter { (group, index) -> group.isTrackSupported(index) }
+        if (supported.isEmpty()) return
+        val exact = allCandidates.getOrNull(audio.audioIndex)?.takeIf { (group, index) ->
+            group.isTrackSupported(index)
+        }
+        val byTitle = if (audio.title.isNotEmpty()) {
+            supported.firstOrNull { (group, index) ->
+                titleMatches(group.getTrackFormat(index), audio.title)
+            }
+        } else {
+            null
+        }
+        val byLanguage = if (audio.language.isNotEmpty()) {
+            supported.firstOrNull { (group, index) ->
+                languageMatches(group.getTrackFormat(index), audio.language)
+            }
+        } else {
+            null
+        }
+        val byCodec = if (audio.codec.isNotEmpty()) {
+            supported.firstOrNull { (group, index) ->
+                codecMatches(group.getTrackFormat(index), audio.codec)
+            }
+        } else {
+            null
+        }
+        val byStreamIndex = if (audio.streamIndex >= 0) {
+            supported.firstOrNull { (group, index) ->
+                group.getTrackFormat(index).id?.toIntOrNull() == audio.streamIndex
+            }
+        } else {
+            null
+        }
+        val chosen = exact ?: byTitle ?: byLanguage ?: byCodec ?: byStreamIndex
+            ?: supported.singleOrNull()
+            ?: return
+        val (group, index) = chosen
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .addOverride(TrackSelectionOverride(group.mediaTrackGroup, index))
+            .build()
+        audioTrackApplied = true
+        Log.i(TAG, "已选择内嵌音轨: ${group.getTrackFormat(index).label ?: audio.streamIndex}")
     }
 
     private fun textCandidates(tracks: Tracks): List<Pair<Tracks.Group, Int>> {

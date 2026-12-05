@@ -31,4 +31,4 @@ node scripts/perf-smoke.mjs
 
 - 文件列表 p95 超过 100 ms 或并发 50 总耗时超过 1 s 时，先检查 `MEDIA_DIR` 所在磁盘、杀毒软件扫描和日志级别。
 - 64 KiB Range p95 超过 100 ms 时，检查磁盘读取、Range 解析和 MIME 类型判断。
-- 此基线只覆盖单机回环 HTTP，不覆盖 Wi-Fi 吞吐、Android TV 解码、DLNA 轮询和长时间运行内存增长；这些项目需要在真实局域网和真机上另行验证（见 `BLOCKERS.md`）。
+- 此基线只覆盖单机回环 HTTP，不覆盖 Wi-Fi 吞吐、Android TV 解码、DLNA 轮询和长时间运行内存增长；这些项目需要在真实局域网和真机上另行验证。

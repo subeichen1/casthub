@@ -21,6 +21,10 @@ const {
   downloadFile,
   isAllowedDownloadUrl,
   normalizeSha256,
+  normalizeThumbprint,
+  normalizeThumbprintList,
+  evaluateAuthenticodeSignature,
+  wildcardMatch,
   parseChecksums,
   pickUpdateAssets,
   sha256File,
@@ -463,5 +467,120 @@ test("helper replaces target and preserves .old", { skip: process.platform !== "
     } catch {
       // Windows 可能短暂锁定刚启动过的测试 exe；临时目录留给系统清理，不影响断言。
     }
+  }
+});
+
+test("wildcardMatch is case-insensitive and treats only * as wildcard", () => {
+  assert.equal(wildcardMatch("CN=CastHub Development Test", "CN=CastHub Development*"), true);
+  assert.equal(wildcardMatch("cn=casthub development test", "CN=CastHub Development*"), true);
+  assert.equal(wildcardMatch("CN=Other", "CN=CastHub Development*"), false);
+  assert.equal(wildcardMatch("a.b", "a.b"), true);
+  assert.equal(wildcardMatch("aXb", "a.b"), false);
+});
+
+test("normalizeThumbprint and normalizeThumbprintList clean and dedupe", () => {
+  const first = "a".repeat(40);
+  const second = "b".repeat(40);
+  const formatted = first.toUpperCase().replace(/(.{2})(?=.)/g, "$1:");
+  assert.equal(normalizeThumbprint(formatted), first);
+  assert.equal(normalizeThumbprint("  " + second.toUpperCase() + "  "), second);
+  assert.equal(normalizeThumbprint("g".repeat(40)), "");
+  assert.equal(normalizeThumbprint("a".repeat(39)), "");
+  assert.deepEqual(normalizeThumbprintList(first.toUpperCase() + ", " + second + "\n" + first), [first, second]);
+  assert.deepEqual(normalizeThumbprintList([first, "invalid", second.toUpperCase(), first]), [first, second]);
+  assert.deepEqual(normalizeThumbprintList(null), []);
+});
+
+test("evaluateAuthenticodeSignature trusts Valid signatures and enforces subject", () => {
+  const subject = "CN=CastHub Development Test";
+  const valid = { status: "Valid", subject, thumbprint: "a".repeat(40) };
+  assert.deepEqual(evaluateAuthenticodeSignature(valid, { expectedSubject: "CN=CastHub Development*" }), {
+    ok: true,
+    mode: "trusted",
+  });
+  assert.deepEqual(
+    evaluateAuthenticodeSignature(valid, {
+      expectedSubject: "CN=CastHub Development*",
+      expectedThumbprints: ["b".repeat(40)],
+      currentThumbprint: "c".repeat(40),
+    }),
+    { ok: true, mode: "trusted" },
+  );
+
+  const mismatch = evaluateAuthenticodeSignature(
+    { status: "Valid", subject: "CN=Other Vendor", thumbprint: "a".repeat(40) },
+    { expectedSubject: "CN=CastHub Development*" },
+  );
+  assert.equal(mismatch.ok, false);
+  assert.match(mismatch.error, /签名者/);
+
+  const missing = evaluateAuthenticodeSignature(valid, {});
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /desktop\.updateSignerSubject/);
+
+  const emptySubject = evaluateAuthenticodeSignature(
+    { status: "Valid", subject: "", thumbprint: "a".repeat(40) },
+    { expectedSubject: "CN=CastHub Development*" },
+  );
+  assert.equal(emptySubject.ok, false);
+});
+
+test("evaluateAuthenticodeSignature pins self-signed signatures and rejects invalid statuses", () => {
+  const subject = "CN=CastHub Development Test";
+  const actual = "a".repeat(40);
+  const alternate = "b".repeat(40);
+
+  assert.deepEqual(
+    evaluateAuthenticodeSignature(
+      { status: "UnknownError", subject, thumbprint: actual },
+      { expectedSubject: "CN=CastHub Development*", expectedThumbprints: [alternate, actual] },
+    ),
+    { ok: true, mode: "pinned" },
+  );
+
+  const notWhitelisted = evaluateAuthenticodeSignature(
+    { status: "UnknownError", subject, thumbprint: actual },
+    { expectedSubject: "CN=CastHub Development*", expectedThumbprints: [alternate] },
+  );
+  assert.equal(notWhitelisted.ok, false);
+  assert.ok(notWhitelisted.error.includes(actual));
+
+  assert.deepEqual(
+    evaluateAuthenticodeSignature(
+      { status: "UnknownError", subject, thumbprint: actual },
+      { expectedSubject: "CN=CastHub Development*", expectedThumbprints: [], currentThumbprint: actual },
+    ),
+    { ok: true, mode: "self-pinned" },
+  );
+
+  const currentMismatch = evaluateAuthenticodeSignature(
+    { status: "UnknownError", subject, thumbprint: actual },
+    { expectedSubject: "CN=CastHub Development*", expectedThumbprints: [], currentThumbprint: alternate },
+  );
+  assert.equal(currentMismatch.ok, false);
+  assert.match(currentMismatch.error, /desktop\.updateSignerThumbprints/);
+
+  const noBaseline = evaluateAuthenticodeSignature(
+    { status: "UnknownError", subject, thumbprint: actual },
+    { expectedSubject: "CN=CastHub Development*", expectedThumbprints: [], requireThumbprintForUnknownError: true },
+  );
+  assert.equal(noBaseline.ok, false);
+  assert.match(noBaseline.error, /无法获取可信指纹基准/);
+
+  assert.deepEqual(
+    evaluateAuthenticodeSignature(
+      { status: "UnknownError", subject, thumbprint: actual },
+      { expectedSubject: "CN=CastHub Development*", expectedThumbprints: [] },
+    ),
+    { ok: true, mode: "subject-only" },
+  );
+
+  for (const status of ["HashMismatch", "NotSigned", ""]) {
+    const result = evaluateAuthenticodeSignature(
+      { status, subject, thumbprint: actual },
+      { expectedSubject: "CN=CastHub Development*" },
+    );
+    assert.equal(result.ok, false);
+    assert.match(result.error, /状态为/);
   }
 });

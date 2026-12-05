@@ -14,6 +14,7 @@ param(
     [string]$SourceExe = '',
     [string]$Sha256 = '',
     [string]$SignerSubject = 'CN=CastHub Development*',
+    [string[]]$SignerThumbprints = @(),
     [switch]$AllowUnsigned,
     [switch]$RequireSignature,
     [switch]$NoShortcuts,
@@ -56,18 +57,44 @@ function Assert-Checksum([string]$Path, [string]$Expected, [string]$Label) {
 
 function Assert-Authenticode([string]$Path) {
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
-    $subject = if ($null -ne $signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '' }
+    if ($null -eq $signature.SignerCertificate) {
+        Fail "CastHub.exe 未签名：$($signature.Status)"
+    }
+    $subject = $signature.SignerCertificate.Subject
     if ($subject -notlike $SignerSubject) {
         Fail "CastHub.exe 签名者不匹配：$subject（期望 $SignerSubject）"
     }
+    $thumbprint = ([string]$signature.SignerCertificate.Thumbprint) -replace '[\s:]', ''
+    $thumbprint = $thumbprint.ToLowerInvariant()
+    if ($signature.Status -eq 'Valid') {
+        Write-Step "数字签名校验通过：$subject（指纹 $thumbprint）"
+        return
+    }
     if ($signature.Status -eq 'UnknownError') {
+        $allowedThumbprints = @()
+        foreach ($item in $SignerThumbprints) {
+            if ([string]::IsNullOrWhiteSpace($item)) { continue }
+            $normalized = ([string]$item) -replace '[\s:]', ''
+            $normalized = $normalized.ToLowerInvariant()
+            if ($normalized -notmatch '^[a-f0-9]{40}$') {
+                Fail "参数 -SignerThumbprints 包含无效的证书指纹（需为 40 位十六进制 SHA-1）：$item"
+            }
+            if ($allowedThumbprints -notcontains $normalized) {
+                $allowedThumbprints += $normalized
+            }
+        }
+        if ($allowedThumbprints.Count -gt 0) {
+            if ($allowedThumbprints -notcontains $thumbprint) {
+                Fail "CastHub.exe 证书指纹不匹配：期望 $($allowedThumbprints -join ', ')，实际 $thumbprint"
+            }
+            Write-Step "数字签名校验通过（指纹固定）：$subject（指纹 $thumbprint）"
+            return
+        }
+        Write-Warning "CastHub.exe 使用自签名证书，且未通过 -SignerThumbprints 固定证书指纹；实际指纹：$thumbprint。请核对来源可信。"
         Write-Step "数字签名证书链不受信任，但签名者与配置匹配：$subject"
         return
     }
-    if ($signature.Status -ne 'Valid') {
-        Fail "CastHub.exe 数字签名无效（$($signature.Status)），请从官方 Release 重新下载。"
-    }
-    Write-Step "数字签名校验通过：$subject"
+    Fail "CastHub.exe 数字签名无效（$($signature.Status)），请从官方 Release 重新下载。"
 }
 
 Write-Host ''

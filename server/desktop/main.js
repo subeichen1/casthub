@@ -9,9 +9,13 @@ const path = require("node:path");
 const {
   DEFAULT_GITHUB_MIRRORS,
   downloadFile,
+  evaluateAuthenticodeSignature,
   fetchLatestReleaseFallback,
   normalizeRepoSlug,
   normalizeSha256,
+  normalizeThumbprint,
+  normalizeThumbprintList,
+  wildcardMatch,
   parseChecksums,
   pickUpdateAssets,
   sha256File,
@@ -28,6 +32,7 @@ const DEFAULT_DESKTOP_SETTINGS = {
   autoStart: false,
   updateRepo: "subeichen1/casthub",
   updateSignerSubject: "CN=CastHub Development*",
+  updateSignerThumbprints: [],
 };
 
 let mainWindow = null;
@@ -37,6 +42,7 @@ let isQuitting = false;
 let appRootPath = null;
 let mainWindowUrl = "";
 let updateTimer = null;
+let cleanupTimer = null;
 let updateInfo = null;
 let updateInProgress = false;
 
@@ -131,6 +137,7 @@ function readDesktopSettings(appRoot) {
         typeof desktop.updateSignerSubject === "string" && desktop.updateSignerSubject.trim()
           ? desktop.updateSignerSubject.trim()
           : DEFAULT_DESKTOP_SETTINGS.updateSignerSubject,
+      updateSignerThumbprints: normalizeThumbprintList(desktop.updateSignerThumbprints),
     };
   } catch (error) {
     logToFile(appRoot, "DESKTOP_CONFIG_READ_FAILED " + (error && error.message ? error.message : String(error)));
@@ -311,6 +318,66 @@ function safeUpdateCacheName(value) {
   );
 }
 
+function updateCacheNamesForVersion(version) {
+  const safe = safeUpdateCacheName(version);
+  return ["CastHub-" + safe + ".exe", "CastHub-" + safe + ".exe.meta.json"];
+}
+
+function removeUpdateArtifact(appRoot, filePath) {
+  try {
+    fs.unlinkSync(filePath);
+    logToFile(appRoot, "UPDATE_CLEANUP_REMOVED " + filePath);
+  } catch {
+    // 文件不存在、被占用或权限不足时跳过；清理失败不能影响主进程
+  }
+}
+
+function cleanupUpdateArtifacts(appRoot) {
+  if (!app.isPackaged || isQuitting || updateInProgress) return;
+
+  const portableExecutable = process.env.PORTABLE_EXECUTABLE_FILE;
+  if (portableExecutable && /\.exe$/i.test(portableExecutable)) {
+    removeUpdateArtifact(appRoot, portableExecutable + ".old");
+  }
+
+  const cacheDir = path.join(appRoot, "update-cache");
+  let entries;
+  try {
+    entries = fs.readdirSync(cacheDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  const currentVersion = app.getVersion();
+  const currentCacheNames = new Set(
+    [...updateCacheNamesForVersion(currentVersion), ...updateCacheNamesForVersion("v" + currentVersion)].map((name) =>
+      name.toLowerCase(),
+    ),
+  );
+  const pendingCacheNames = new Set(
+    updateInfo && updateInfo.tag ? updateCacheNamesForVersion(updateInfo.tag).map((name) => name.toLowerCase()) : [],
+  );
+  const staleBefore = Date.now() - 24 * 60 * 60 * 1000;
+
+  for (const entry of entries) {
+    // 只处理缓存目录顶层的普通文件，不递归、不跟随符号链接。
+    if (!entry.isFile()) continue;
+    if (!/^CastHub-.+\.exe(?:\.meta\.json)?$/i.test(entry.name)) continue;
+    const filePath = path.join(cacheDir, entry.name);
+    const cacheName = entry.name.toLowerCase();
+    try {
+      if (currentCacheNames.has(cacheName)) {
+        removeUpdateArtifact(appRoot, filePath);
+        continue;
+      }
+      if (pendingCacheNames.has(cacheName)) continue;
+      if (fs.lstatSync(filePath).mtimeMs < staleBefore) removeUpdateArtifact(appRoot, filePath);
+    } catch {
+      // ENOENT/EBUSY 等单文件异常不影响其余清理
+    }
+  }
+}
+
 /**
  * 桌面更新复用服务端 network 配置：优先使用编译后的 network-config/network-fetch，
  * 开发环境尚未 build 时退化为全局 fetch（不阻断原有更新逻辑）。
@@ -421,13 +488,6 @@ function quoteWindowsArgument(value) {
   return '"' + text.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, "$1$1") + '"';
 }
 
-function wildcardMatch(value, pattern) {
-  const escaped = String(pattern)
-    .replace(/[.+?^${\}|\[\]\\]/g, "\\$&")
-    .replace(/\*/g, ".*");
-  return new RegExp("^" + escaped + "$", "i").test(String(value));
-}
-
 function runPowerShell(script, options = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true });
@@ -495,12 +555,13 @@ async function launchUpdateHelper(helperPath, target, source, logPath) {
   return match ? Number(match[1]) : 0;
 }
 
-async function verifyAuthenticode(exePath, expectedSubject) {
+async function inspectAuthenticode(exePath) {
   const script = [
     "$sig = Get-AuthenticodeSignature -LiteralPath '" + escapePowerShellSingleQuoted(exePath) + "';",
     'if ($null -eq $sig.SignerCertificate) { Write-Output "NO_CERT"; exit 3 }',
     'Write-Output ("STATUS=" + $sig.Status);',
     'Write-Output ("SUBJECT=" + $sig.SignerCertificate.Subject);',
+    'Write-Output ("THUMBPRINT=" + $sig.SignerCertificate.Thumbprint);',
   ].join(" ");
   const result = await runPowerShell(script);
   if (result.code !== 0) {
@@ -511,20 +572,45 @@ async function verifyAuthenticode(exePath, expectedSubject) {
     const index = line.indexOf("=");
     if (index > 0) fields[line.slice(0, index)] = line.slice(index + 1).trim();
   }
-  const status = fields.STATUS || "";
-  const subject = fields.SUBJECT || "";
-  const configuredSubject = String(expectedSubject || "").trim();
-  if (!configuredSubject) {
-    throw new Error("签名校验失败：未配置 desktop.updateSignerSubject");
+  return {
+    status: fields.STATUS || "",
+    subject: fields.SUBJECT || "",
+    thumbprint: fields.THUMBPRINT || "",
+  };
+}
+
+async function verifyAuthenticode(exePath, settings, currentExePath) {
+  const signature = await inspectAuthenticode(exePath);
+  const data = settings && typeof settings === "object" ? settings : {};
+  const expectedSubject = String(data.updateSignerSubject == null ? "" : data.updateSignerSubject).trim();
+  if (expectedSubject && !wildcardMatch(signature.subject, expectedSubject)) {
+    throw new Error("签名校验失败：签名者 " + (signature.subject || "（空）") + " 与配置不匹配");
   }
-  // UnknownError 表示证书链不受信任（例如项目开发签名），只有签名者与配置主体完全匹配时才接受；
-  // 未配置主体时一律拒绝，避免退化成“只看哈希、不验证发布者”。
-  if (status !== "Valid" && status !== "UnknownError") {
-    throw new Error("签名校验失败：状态为 " + (status || "未知"));
+  const configuredThumbprints = normalizeThumbprintList(data.updateSignerThumbprints);
+  let currentThumbprint = "";
+  let requireThumbprintForUnknownError = false;
+  // release.yml 使用仓库 Secret 中持久固定的 PFX（情况 A）：首次自签名升级需以当前运行 exe 的证书指纹作为基准。
+  if (signature.status === "UnknownError" && configuredThumbprints.length === 0) {
+    requireThumbprintForUnknownError = true;
+    if (currentExePath) {
+      try {
+        currentThumbprint = (await inspectAuthenticode(currentExePath)).thumbprint;
+      } catch {
+        currentThumbprint = "";
+      }
+    }
   }
-  if (!wildcardMatch(subject, configuredSubject)) {
-    throw new Error("签名校验失败：签名者 " + subject + " 与配置不匹配");
-  }
+  const result = evaluateAuthenticodeSignature(signature, {
+    expectedSubject: data.updateSignerSubject,
+    expectedThumbprints: configuredThumbprints,
+    currentThumbprint,
+    requireThumbprintForUnknownError,
+  });
+  if (!result.ok) throw new Error(result.error);
+  return {
+    mode: result.mode,
+    thumbprint: normalizeThumbprint(signature.thumbprint),
+  };
 }
 
 /** 请求 GitHub Releases API，并把限流状态转成更可诊断的错误。 */
@@ -641,10 +727,19 @@ async function downloadAndVerifyWithNetwork(info, network, appRoot, tempDir, lab
     throw new Error("CastHub.exe 的 SHA-256 校验失败");
   }
   const settings = readDesktopSettings(appRoot);
-  await verifyAuthenticode(exePath, settings.updateSignerSubject);
+  const verifyResult = await verifyAuthenticode(exePath, settings, process.env.PORTABLE_EXECUTABLE_FILE);
   logToFile(
     appRoot,
-    "UPDATE_VERIFY_OK line=" + label + " sha256=" + actual + " signer=" + settings.updateSignerSubject,
+    "UPDATE_VERIFY_OK line=" +
+      label +
+      " sha256=" +
+      actual +
+      " mode=" +
+      verifyResult.mode +
+      " thumbprint=" +
+      verifyResult.thumbprint +
+      " signer=" +
+      settings.updateSignerSubject,
   );
   return { tempDir, exePath };
 }
@@ -916,6 +1011,10 @@ async function boot() {
     mainWindowUrl = consoleUrl.toString();
     await mainWindow.loadURL(mainWindowUrl);
     scheduleUpdateChecks(appRoot);
+    cleanupTimer = setTimeout(() => {
+      cleanupUpdateArtifacts(appRoot);
+    }, 15000);
+    cleanupTimer.unref?.();
   } catch (error) {
     // 服务已经启动但窗口加载失败时，必须回收后台服务，避免残留端口和进程。
     if (serverHandle) {
@@ -977,12 +1076,16 @@ if (!gotLock) {
   app.on("before-quit", (event) => {
     if (isQuitting) return;
     isQuitting = true;
-    if (!serverHandle) return;
-    event.preventDefault();
     if (updateTimer) {
       clearInterval(updateTimer);
       updateTimer = null;
     }
+    if (cleanupTimer) {
+      clearTimeout(cleanupTimer);
+      cleanupTimer = null;
+    }
+    if (!serverHandle) return;
+    event.preventDefault();
     // 兜底：即使 server.close() 因异常连接卡住，也要保证退出（坑位 7）
     const forceQuit = setTimeout(() => {
       console.error("关闭 CastHub 服务超时，强制退出");

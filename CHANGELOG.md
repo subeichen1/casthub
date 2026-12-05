@@ -1,0 +1,176 @@
+# 更新日志
+
+本项目的主要变更记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+### 新增与改进
+
+- 媒体缓存（去字幕/音轨重封装副本）新增默认 10 GiB LRU 总容量上限、2 小时活跃访问保护与 `ffmpeg` 写入前磁盘剩余空间预检（支持 `CASTHUB_EMBEDDED_CACHE_MAX_BYTES` / `CASTHUB_EMBEDDED_CACHE_MIN_FREE_BYTES`）。
+- 按设备引入投屏代际锁（`castEpoch`）与 DLNA 内部 `playSeq`，消除快速连续切换投屏、准备中途停止与续播延迟窗口的并发竞态。
+- 控制台顶部重构为「投屏播放 / 电视助手 / 设置」三标签导航，电视助手改为按需懒加载，桌面更新在设置标签显示提示圆点。
+- 增强 Windows 自动更新与安装脚本的自签名 Authenticode 证书指纹校验（支持 `desktop.updateSignerThumbprints` 多指纹轮换白名单与便携版当前证书指纹自钉）。
+
+### 修复
+
+- 修复 `server/src/dlna.ts` 中 `ssdpSearch` 的 UDP 定时器在 socket 关闭后仍可能触发导致的崩溃隐患：保存并清理发送定时器，在绑定回调、发送函数与地址循环中增加已结束检查，并隔离 `socket.send` 的同步异常。
+- 修复 DLNA 设备被清理后轮询与音量刷新仍可能访问陈旧 runtime 的问题：清理定时器后显式置空，异步 SOAP 返回后重新校验设备身份，避免写入脏状态或多余广播。
+- 修复文件列表排序：使用 `zh-CN` 与 `numeric: true` 的自然排序，使「第2集」排在「第10集」前，同时保持文件夹始终排在文件前。
+- 修复播放历史 `relPath` 的精确匹配与旧数据兼容（exact/string/null/undefined 三态），避免不同目录下同名文件串用播放进度。
+- 修复播放标题优先使用 `selected.playback.title`，并在 idle/stop 时正确清理播放状态。
+- 修复电视助手手动安装区按 `installKind === "launcher"` 显示品牌还原说明与复制命令。
+- 修复投屏准备阶段缺少提示与超时清理的问题：新增 `preparingCasts` / `castPreparingHint`，超过 60 秒自动清理。
+- 修复便携版更新缓存清理：启动 15 秒后清理 `.old` 备份，以及 `update-cache` 中当前版本或超过 24 小时的旧安装包与元数据，单文件异常不影响主进程。
+- 修复 `scripts/install.sh` 的兜底配置写入：改用 Node `JSON.stringify` 生成配置并通过临时文件原子替换，避免路径包含引号或反斜杠时产生非法 JSON。
+
+### 文档与仓库
+
+- 同步 `SECURITY.md` 与 `PROTOCOL.md` 到实际实现，包括 challenge + PBKDF2 proof 电视配对、无 `Origin` 客户端的令牌校验、`5 MiB × 3` 日志轮转、桌面更新线路与缓存清理，以及完整的控制台消息与电视助手协议。
+- 新增本 `CHANGELOG.md`，并在 `README.md` 的文档索引中补充 `SECURITY.md` 与 `CHANGELOG.md` 链接。
+- 删除阶段性内部验收文档，清理 `docs/` 下的旧测试日志，并对保留文档中的开发机路径、主机名等隐私信息进行匿名化处理。
+
+### 开发中
+
+- 音轨选择功能（`getAudioTracks`、`audioTrack` 投屏/队列参数、APP 与 DLNA 音轨切换）正在开发，尚未随正式版本发布，待后续版本确认。
+
+## [0.3.6] - 2026-12-04
+
+### 新增与改进
+
+- 改进投屏状态、字幕选择与设备配对恢复。
+- 便携版打包复用本地 Electron 分发，CI 在需要时下载 Electron。
+- CI 安装 better-sqlite3 以运行测试任务。
+
+### 修复
+
+- 修复 Windows 下外挂字幕路径规范化问题。
+- 更新依赖以处理 npm audit 告警（tar override）。
+
+## [0.3.5] - 2026-12-01
+
+### 新增与改进
+
+- 改进设备配对、DLNA 字幕处理与电视应用安装体验。
+
+### 修复
+
+- 更新 cross-spawn，修复 npm audit 告警。
+
+## [0.3.4] - 2026-12-01
+
+### 新增
+
+- 电视助手新增官方 CastHub TV 应用（`io.casthub.tv`），支持安装与卸载。
+
+## [0.3.3] - 2026-11-26
+
+### 修复
+
+- 桌面更新检查与下载跟随系统代理设置。
+- 优先使用 Release API 提供的 SHA-256 digest，减少对 `checksums.txt` 的依赖。
+
+## [0.3.2] - 2026-11-26
+
+### 修复
+
+- GitHub API 限流时，桌面更新检查回退到 `releases.atom` 与 `releases/latest` 重定向。
+
+## [0.3.1] - 2026-11-26
+
+### 新增
+
+- 桌面更新器支持配置代理、GitHub 镜像与安全 `Range` 续传。
+
+### 修复
+
+- 网络设置面板移动到播放队列下方。
+
+> 注：同日存在候选构建 tag `v0.3.1-prev`，指向正式 v0.3.1 前一次提交，仅包含更新器代理、镜像与安全 Range 续传功能。
+
+## [0.3.0] - 2026-11-26
+
+### 新增
+
+- 新增静态 TV 应用目录与持久 ETag 发布解析器，并加入 `tv-catalog` 工作流。
+- 电视助手安装前读取电视系统属性，自动匹配 ABI/SDK 与应用变体，并提升 APK 体积上限。
+- 电视助手支持红果短剧 TV 三变体与 TVBox 六变体（共享包名安装前先卸载旧包）。
+- 新增网络设置（代理、GitHub 镜像、GitHub Token、目录地址）、undici 代理、镜像故障转移与安全 `Range` 续传。
+
+### 文档
+
+- 补充 TV 应用目录、网络设置与安全边界文档。
+
+## [0.2.3] - 2026-11-21
+
+### 修复
+
+- 修复 v0.2.2 的依赖审计问题。
+- 稳定 Windows CI 上的 e2e 测试。
+
+## [0.2.2] - 2026-11-20
+
+### 新增
+
+- 新增电视助手：Aerial 一键安装与官方还原。
+- 显示电视上已安装的 Aerial 版本并提示更新。
+
+## [0.2.1] - 2026-11-16
+
+### 新增
+
+- 内嵌字幕、播放队列与桌面自动更新。
+- 投屏时刷新字幕信息。
+
+### 修复
+
+- 强化 DLNA、日志与字幕处理。
+- 文档澄清源码构建所需的 Node.js 版本。
+
+## [0.2.0] - 2026-11-15
+
+### 新增
+
+- 多格式 DLNA 外挂字幕与稳定性改进。
+- DLNA RenderingControl 音量控制、字幕推送、播放历史与断点续播。
+- 桌面版图标、托盘、开机自启、通知与更新检查。
+
+### 修复
+
+- 便携版自启路径改用 `PORTABLE_EXECUTABLE_FILE`。
+- 使用 better-sqlite3 的 N-API 构建以兼容 Electron 45。
+
+## [0.1.1] - 2026-11-15
+
+### 安全与可靠性
+
+- 完成 CastHub 安全与可靠性修复（控制台令牌、来源校验、路径边界等）。
+
+### 新增与改进
+
+- 完善一键安装部署脚本与正式项目介绍。
+- 增加 AI Agent 无人值守安装说明。
+- CI 支持开发者自签名发布签名。
+
+## [0.1.0] - 2026-11-14
+
+### 新增
+
+- 首个公开版本：项目骨架、文件服务与 `Range` 支持、设备管理与 fake-tv/e2e 测试。
+- Android TV App、控制台 UI 与中文 README。
+- DLNA 设备发现与控制、`config.json` 配置、Electron 便携版。
+- 仓库清理与安全审查、MIT LICENSE、GitHub Actions CI 与发布流程。
+
+[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.3.6...HEAD
+[0.3.6]: https://github.com/subeichen1/casthub/compare/v0.3.5...v0.3.6
+[0.3.5]: https://github.com/subeichen1/casthub/compare/v0.3.4...v0.3.5
+[0.3.4]: https://github.com/subeichen1/casthub/compare/v0.3.3...v0.3.4
+[0.3.3]: https://github.com/subeichen1/casthub/compare/v0.3.2...v0.3.3
+[0.3.2]: https://github.com/subeichen1/casthub/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/subeichen1/casthub/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/subeichen1/casthub/compare/v0.2.3...v0.3.0
+[0.2.3]: https://github.com/subeichen1/casthub/compare/v0.2.2...v0.2.3
+[0.2.2]: https://github.com/subeichen1/casthub/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/subeichen1/casthub/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/subeichen1/casthub/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/subeichen1/casthub/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/subeichen1/casthub/releases/tag/v0.1.0

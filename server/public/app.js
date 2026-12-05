@@ -15,8 +15,11 @@
     tvStatus: null,
     currentTitle: "",
     castingDeviceId: null,
+    preparingCasts: {},
     subtitleLists: {},
     subtitleWaiters: {},
+    audioLists: {},
+    audioWaiters: {},
     subtitleDialog: null,
     subtitleDialogToken: 0,
     pairingDialog: null,
@@ -29,7 +32,9 @@
     consoleToken: "",
     authenticated: false,
     desktopUpdateBusy: false,
+    activeTab: "cast",
     tvDesktop: null,
+    tvDesktopRequested: false,
     tvDesktopBusy: false,
     tvDesktopInstalled: {},
     tvDesktopInstalledPending: null,
@@ -67,6 +72,13 @@
 
   const els = {
     authGate: document.getElementById("authGate"),
+    tabBtnCast: document.getElementById("tabBtnCast"),
+    tabBtnTvAssistant: document.getElementById("tabBtnTvAssistant"),
+    tabBtnSettings: document.getElementById("tabBtnSettings"),
+    tabPaneCast: document.getElementById("tabPaneCast"),
+    tabPaneTvAssistant: document.getElementById("tabPaneTvAssistant"),
+    tabPaneSettings: document.getElementById("tabPaneSettings"),
+    settingsTabDot: document.getElementById("settingsTabDot"),
     consoleTokenInput: document.getElementById("consoleToken"),
     connectBtn: document.getElementById("connectBtn"),
     authError: document.getElementById("authError"),
@@ -85,6 +97,7 @@
     toggleFileNamesBtn: document.getElementById("toggleFileNamesBtn"),
     playerTitle: document.getElementById("playerTitle"),
     stateBadge: document.getElementById("stateBadge"),
+    castPreparingHint: document.getElementById("castPreparingHint"),
     seekSlider: document.getElementById("seekSlider"),
     positionText: document.getElementById("positionText"),
     durationText: document.getElementById("durationText"),
@@ -98,6 +111,7 @@
     dlnaSubtitleMode: document.getElementById("dlnaSubtitleMode"),
     subtitleDialog: document.getElementById("subtitleDialog"),
     subtitleDialogFile: document.getElementById("subtitleDialogFile"),
+    subtitleDialogAudioList: document.getElementById("subtitleDialogAudioList"),
     subtitleDialogList: document.getElementById("subtitleDialogList"),
     subtitleDialogHint: document.getElementById("subtitleDialogHint"),
     subtitleDialogCancel: document.getElementById("subtitleDialogCancel"),
@@ -128,6 +142,7 @@
     networkClearGithubToken: document.getElementById("networkClearGithubToken"),
     networkSaveBtn: document.getElementById("networkSaveBtn"),
     networkSettingsStatus: document.getElementById("networkSettingsStatus"),
+    tvDesktopLoading: document.getElementById("tvDesktopLoading"),
     tvDesktopPanel: document.getElementById("tvDesktopPanel"),
     tvDesktopAdbStatus: document.getElementById("tvDesktopAdbStatus"),
     tvDesktopIntro: document.getElementById("tvDesktopIntro"),
@@ -149,6 +164,7 @@
     tvDesktopSteps: document.getElementById("tvDesktopSteps"),
     tvDesktopCustomUrl: document.getElementById("tvDesktopCustomUrl"),
     tvDesktopCopyRestoreBtn: document.getElementById("tvDesktopCopyRestoreBtn"),
+    tvDesktopLauncherRestoreWrap: document.getElementById("tvDesktopLauncherRestoreWrap"),
     tvDesktopPlatformToolsBtn: document.getElementById("tvDesktopPlatformToolsBtn"),
     tvDesktopRefreshBtn: document.getElementById("tvDesktopRefreshBtn"),
     toast: document.getElementById("toast"),
@@ -209,13 +225,19 @@
       hideAuthGate();
       els.connState.textContent = "已连接中枢";
       els.connState.className = "conn-state ok";
+      state.tvDesktopRequested = false;
       state.tvDesktopInstalled = {};
       state.tvDesktopInstalledPending = null;
       state.tvDesktopAutoQueried = false;
-      requestTvDesktopInfo(false);
       requestNetworkSettings();
+      // 电视助手按需懒加载：默认停留在投屏页时不发起 ADB / 版本探测。
+      if (state.activeTab === "tv-assistant") {
+        state.tvDesktopRequested = true;
+        requestTvDesktopInfo(false);
+      }
     };
     ws.onclose = function (event) {
+      clearAllPreparingCasts();
       if (event.code === 1008 && event.reason === "unauthorized") {
         state.ws = null;
         showAuthGate("访问令牌无效或已过期，请重新输入。");
@@ -250,6 +272,30 @@
     };
   }
 
+  function switchTab(tabName) {
+    const allowed = { cast: true, "tv-assistant": true, settings: true };
+    const next = allowed[tabName] ? tabName : "cast";
+    state.activeTab = next;
+    [
+      { name: "cast", btn: els.tabBtnCast, pane: els.tabPaneCast },
+      { name: "tv-assistant", btn: els.tabBtnTvAssistant, pane: els.tabPaneTvAssistant },
+      { name: "settings", btn: els.tabBtnSettings, pane: els.tabPaneSettings },
+    ].forEach(function (tab) {
+      const active = tab.name === next;
+      tab.pane.hidden = !active;
+      tab.btn.classList.toggle("active", active);
+      tab.btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    if (next === "tv-assistant" && state.authenticated && !state.tvDesktopRequested) {
+      state.tvDesktopRequested = true;
+      if (!state.tvDesktop) {
+        els.tvDesktopLoading.textContent = "正在加载电视助手信息…";
+        els.tvDesktopLoading.hidden = false;
+      }
+      requestTvDesktopInfo(false);
+    }
+  }
+
   function send(payload) {
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(JSON.stringify(payload));
@@ -257,6 +303,34 @@
     }
     showToast("尚未连接中枢", true);
     return false;
+  }
+
+  function clearPreparingCast(deviceId, skipRender) {
+    const preparing = state.preparingCasts[deviceId];
+    if (!preparing) return;
+    if (preparing.timer) clearTimeout(preparing.timer);
+    delete state.preparingCasts[deviceId];
+    if (!skipRender) renderControls();
+  }
+
+  function clearAllPreparingCasts() {
+    const deviceIds = Object.keys(state.preparingCasts);
+    if (!deviceIds.length) return;
+    deviceIds.forEach(function (deviceId) {
+      clearPreparingCast(deviceId, true);
+    });
+    renderControls();
+  }
+
+  function setPreparingCast(deviceId, title) {
+    clearPreparingCast(deviceId, true);
+    const timer = setTimeout(function () {
+      const current = state.preparingCasts[deviceId];
+      if (!current || current.timer !== timer) return;
+      delete state.preparingCasts[deviceId];
+      renderControls();
+    }, 60000);
+    state.preparingCasts[deviceId] = { title: title, timer: timer };
   }
 
   function handleMessage(msg) {
@@ -278,12 +352,33 @@
       }
       return;
     }
+    if (msg.type === "audioTracks") {
+      const key = normalizePath(msg.path);
+      state.audioLists[key] = msg.list && typeof msg.list === "object" ? msg.list : { tracks: [] };
+      const waiters = state.audioWaiters[key];
+      delete state.audioWaiters[key];
+      if (waiters) {
+        waiters.forEach(function (resolve) {
+          resolve(state.audioLists[key]);
+        });
+      }
+      return;
+    }
     if (msg.type === "devicesRefreshed") {
       finishDevicesRefresh(Number(msg.reconnecting) || 0);
       return;
     }
     if (msg.type === "devices") {
       state.devices = Array.isArray(msg.list) ? msg.list : [];
+      Object.keys(state.preparingCasts).forEach(function (deviceId) {
+        const preparing = state.preparingCasts[deviceId];
+        const device = state.devices.find(function (d) {
+          return d.id === deviceId;
+        });
+        if (preparing && device && device.playback && device.playback.title === preparing.title) {
+          clearPreparingCast(deviceId, true);
+        }
+      });
       const activeCasting = state.devices.find(function (d) {
         return d.playback;
       });
@@ -323,6 +418,12 @@
     if (msg.type === "tvStatus") {
       if (msg.deviceId === state.selectedDeviceId) {
         state.tvStatus = msg;
+        const selected = state.devices.find(function (d) {
+          return d.id === state.selectedDeviceId;
+        });
+        if (msg.state === "idle" && selected && selected.id === state.castingDeviceId && !selected.playback) {
+          state.currentTitle = "";
+        }
         renderControls();
       }
       return;
@@ -369,11 +470,17 @@
         setTvDesktopProgress(null);
         renderTvDesktop();
       }
+      if (!state.tvDesktop && state.tvDesktopRequested) {
+        state.tvDesktopRequested = false;
+        els.tvDesktopLoading.textContent = "电视助手信息加载失败：" + (msg.message || "未知错误");
+        els.tvDesktopLoading.hidden = false;
+      }
       if (state.networkSettingsBusy) {
         state.networkSettingsBusy = false;
         els.networkSaveBtn.disabled = false;
         setNetworkSettingsStatus(msg.message || "保存失败", true);
       }
+      clearAllPreparingCasts();
       showToast(msg.message || "未知错误", true);
     }
   }
@@ -386,8 +493,14 @@
     const target = normalizePath(entry.path).replace(/^\/+/, "");
     if (!target) return null;
     for (let i = 0; i < state.history.length; i += 1) {
-      const candidate = normalizePath(state.history[i].path);
-      if (candidate === target || candidate.endsWith("/" + target)) return state.history[i];
+      const item = state.history[i];
+      if (typeof item.relPath === "string") {
+        if (normalizePath(item.relPath).replace(/^\/+/, "") === target) return item;
+        continue;
+      }
+      if (item.relPath === null) continue;
+      const candidate = normalizePath(item.path);
+      if (candidate === target || candidate.endsWith("/" + target)) return item;
     }
     return null;
   }
@@ -437,7 +550,11 @@
       return Promise.resolve(state.subtitleLists[key]);
     }
     return new Promise(function (resolve) {
-      const waiters = state.subtitleWaiters[key] || (state.subtitleWaiters[key] = []);
+      let waiters = state.subtitleWaiters[key];
+      if (!waiters) {
+        waiters = [];
+        state.subtitleWaiters[key] = waiters;
+      }
       let settled = false;
       function finish(value) {
         if (settled) return;
@@ -452,6 +569,40 @@
       }
       waiters.push(finish);
       if (!send({ type: "getSubtitles", path: filePath })) {
+        finish(null);
+        return;
+      }
+      setTimeout(function () {
+        finish(null);
+      }, 30000);
+    });
+  }
+
+  function requestAudioTracks(filePath) {
+    const key = normalizePath(filePath);
+    if (Object.prototype.hasOwnProperty.call(state.audioLists, key)) {
+      return Promise.resolve(state.audioLists[key]);
+    }
+    return new Promise(function (resolve) {
+      let waiters = state.audioWaiters[key];
+      if (!waiters) {
+        waiters = [];
+        state.audioWaiters[key] = waiters;
+      }
+      let settled = false;
+      function finish(value) {
+        if (settled) return;
+        settled = true;
+        const list = state.audioWaiters[key];
+        if (list) {
+          const index = list.indexOf(finish);
+          if (index >= 0) list.splice(index, 1);
+          if (!list.length) delete state.audioWaiters[key];
+        }
+        resolve(value);
+      }
+      waiters.push(finish);
+      if (!send({ type: "getAudioTracks", path: filePath })) {
         finish(null);
         return;
       }
@@ -503,18 +654,20 @@
     showToast("正在用新配对码重新连接电视…");
   }
 
-  function renderSubtitleDialog(dialog, list) {
+  function renderSubtitleDialog(dialog, subtitleList, audioList) {
     const selected = state.devices.find(function (d) {
       return d.id === dialog.deviceId;
     });
     const isDlna = !!(selected && selected.type === "dlna");
     els.subtitleDialogList.innerHTML = "";
-    function addOption(value, title, detail, disabled, checked) {
+    els.subtitleDialogAudioList.innerHTML = "";
+
+    function addOption(container, name, value, title, detail, disabled, checked) {
       const label = document.createElement("label");
       label.className = "subtitle-option" + (disabled ? " disabled" : "");
       const input = document.createElement("input");
       input.type = "radio";
-      input.name = "subtitleTrack";
+      input.name = name;
       input.value = value;
       input.disabled = !!disabled;
       input.checked = !!checked;
@@ -528,25 +681,96 @@
       }
       label.appendChild(input);
       label.appendChild(text);
-      els.subtitleDialogList.appendChild(label);
+      container.appendChild(label);
     }
-    addOption("auto", "自动（推荐）", isDlna ? "由电视或服务器按默认规则选择" : "由电视选择默认字幕轨", false, true);
-    addOption("off", "关闭字幕", "本次投屏不显示字幕", false, false);
-    const tracks = Array.isArray(list.tracks) ? list.tracks : [];
-    tracks.forEach(function (track) {
+
+    addOption(
+      els.subtitleDialogAudioList,
+      "audioTrack",
+      "auto",
+      "自动（推荐）",
+      isDlna ? "由服务器保持原片音轨顺序，由电视选择" : "由电视选择默认音轨",
+      false,
+      true
+    );
+    const audioTracks = audioList && Array.isArray(audioList.tracks) ? audioList.tracks : [];
+    audioTracks.forEach(function (track) {
+      const supported = isDlna ? !!(track.supports && track.supports.dlna) : !!(track.supports && track.supports.app);
+      const details = [];
+      const reason = isDlna ? track.dlnaReason || track.reason : track.appReason || track.reason;
+      if (reason) details.push(reason);
+      if (!supported) details.push(isDlna ? "该音轨不能用于 DLNA 投屏" : "该音轨不能用于 APP 投屏");
+      if (supported && track.id === audioList.autoTrackId) details.push("自动优选");
+      addOption(
+        els.subtitleDialogAudioList,
+        "audioTrack",
+        track.id,
+        track.label || track.title || track.id,
+        details.join(" · "),
+        !supported,
+        false
+      );
+    });
+    if (!audioTracks.length) {
+      addOption(
+        els.subtitleDialogAudioList,
+        "audioTrack",
+        "auto",
+        "未检测到可选音轨",
+        audioList && audioList.warning ? audioList.warning : "将使用原片默认音轨",
+        true,
+        true
+      );
+    }
+
+    addOption(
+      els.subtitleDialogList,
+      "subtitleTrack",
+      "auto",
+      "自动（推荐）",
+      isDlna ? "由电视或服务器按默认规则选择" : "由电视选择默认字幕轨",
+      false,
+      true
+    );
+    addOption(els.subtitleDialogList, "subtitleTrack", "off", "关闭字幕", "本次投屏不显示字幕", false, false);
+    const subtitleTracks = subtitleList && Array.isArray(subtitleList.tracks) ? subtitleList.tracks : [];
+    subtitleTracks.forEach(function (track) {
       const supported = isDlna ? !!(track.supports && track.supports.dlna) : !!(track.supports && track.supports.app);
       const details = [];
       const reason = isDlna ? track.dlnaReason || track.reason : track.appReason || track.reason;
       if (reason) details.push(reason);
       if (!supported) details.push(isDlna ? "该字幕不能用于 DLNA 投屏" : "该字幕不能用于 APP 投屏");
-      if (supported && track.id === list.autoTrackId) details.push("自动优选");
-      addOption(track.id, track.label || track.title || track.id, details.join(" · "), !supported, false);
+      if (supported && track.id === subtitleList.autoTrackId) details.push("自动优选");
+      addOption(
+        els.subtitleDialogList,
+        "subtitleTrack",
+        track.id,
+        track.label || track.title || track.id,
+        details.join(" · "),
+        !supported,
+        false
+      );
     });
-    els.subtitleDialogHint.textContent = list.warning
-      ? list.warning
+    if (!subtitleTracks.length) {
+      addOption(
+        els.subtitleDialogList,
+        "subtitleTrack",
+        "auto",
+        "未检测到字幕轨",
+        subtitleList && subtitleList.warning ? subtitleList.warning : "本次投屏将不显示字幕",
+        true,
+        true
+      );
+    }
+
+    const hints = [];
+    if (audioList && audioList.warning) hints.push("音轨：" + audioList.warning);
+    if (subtitleList && subtitleList.warning) hints.push("字幕：" + subtitleList.warning);
+    els.subtitleDialogHint.textContent = hints.length
+      ? hints.join(" ")
       : isDlna
-        ? "字幕在投屏开始时生效，播放中不切换；DLNA 字幕支持因电视厂商而异。"
-        : "字幕在投屏开始时生效，播放中不切换。";
+        ? "音轨与字幕在投屏开始时生效，播放中不切换；DLNA 支持因电视厂商而异。"
+        : "音轨与字幕在投屏开始时生效，播放中不切换。";
     els.subtitleDialogCast.textContent = dialog.mode === "queue" ? "加入队列" : "开始投屏";
     els.subtitleDialogCast.disabled = false;
   }
@@ -554,49 +778,52 @@
   function openSubtitleDialog(entry, resume, mode) {
     const dialog = { entry: entry, resume: !!resume, deviceId: state.selectedDeviceId, mode: mode || "cast" };
     state.subtitleDialog = dialog;
+    // 上次选择过的轨道可能让弹窗停留在中间位置，重新打开时回到顶部。
+    const card = els.subtitleDialog.querySelector(".subtitle-modal-card");
+    if (card) card.scrollTop = 0;
     const token = ++state.subtitleDialogToken;
     els.subtitleDialogFile.textContent = entry.name;
+    els.subtitleDialogAudioList.innerHTML = '<div class="hint" style="margin-top:0">正在检测内嵌音轨…</div>';
     els.subtitleDialogList.innerHTML = '<div class="hint" style="margin-top:0">正在检测内嵌 / 外挂字幕轨…</div>';
     els.subtitleDialogHint.textContent = "";
     els.subtitleDialogCast.disabled = true;
     els.subtitleDialog.hidden = false;
-    requestSubtitleTracks(entry.path).then(function (list) {
+    Promise.all([requestSubtitleTracks(entry.path), requestAudioTracks(entry.path)]).then(function (results) {
       if (state.subtitleDialog !== dialog || state.subtitleDialogToken !== token) return;
-      if (!list) {
+      const subtitleList = results[0];
+      const audioList = results[1];
+      if (!subtitleList && !audioList) {
         closeSubtitleDialog();
-        showToast("字幕检测失败，将按自动字幕投屏", true);
-        submitSubtitleChoice(dialog, "");
+        showToast("音轨和字幕检测失败，将按自动设置投屏", true);
+        submitSubtitleChoice(dialog, "", "");
         return;
       }
-      const tracks = Array.isArray(list.tracks) ? list.tracks : [];
-      if (!tracks.length) {
-        closeSubtitleDialog();
-        if (list.warning) showToast(list.warning);
-        submitSubtitleChoice(dialog, "");
-        return;
-      }
-      renderSubtitleDialog(dialog, list);
+      if (!subtitleList) showToast("字幕检测失败，将按自动字幕投屏", true);
+      if (!audioList) showToast("音轨检测失败，将按自动音轨投屏", true);
+      renderSubtitleDialog(dialog, subtitleList || { tracks: [] }, audioList || { tracks: [] });
     });
   }
 
   function confirmSubtitleDialog() {
     const dialog = state.subtitleDialog;
     if (!dialog) return;
-    const checked = els.subtitleDialogList.querySelector('input[name="subtitleTrack"]:checked');
-    const trackId = checked ? checked.value : "auto";
+    const subtitleChecked = els.subtitleDialogList.querySelector('input[name="subtitleTrack"]:checked');
+    const audioChecked = els.subtitleDialogAudioList.querySelector('input[name="audioTrack"]:checked');
+    const trackId = subtitleChecked ? subtitleChecked.value : "auto";
+    const audioTrackId = audioChecked ? audioChecked.value : "auto";
     closeSubtitleDialog();
-    submitSubtitleChoice(dialog, trackId);
+    submitSubtitleChoice(dialog, trackId, audioTrackId);
   }
 
-  function submitSubtitleChoice(dialog, trackId) {
+  function submitSubtitleChoice(dialog, trackId, audioTrackId) {
     if (dialog.mode === "queue") {
-      performQueueAdd(dialog.entry, trackId, dialog.deviceId);
+      performQueueAdd(dialog.entry, trackId, dialog.deviceId, audioTrackId);
     } else {
-      performCast(dialog.entry, dialog.resume, trackId, dialog.deviceId);
+      performCast(dialog.entry, dialog.resume, trackId, dialog.deviceId, audioTrackId);
     }
   }
 
-  function performQueueAdd(entry, subtitleTrack, deviceId) {
+  function performQueueAdd(entry, subtitleTrack, deviceId, audioTrack) {
     const targetDeviceId = deviceId || state.selectedDeviceId;
     if (!targetDeviceId) return;
     const payload = { type: "queueAdd", deviceId: targetDeviceId, path: entry.path };
@@ -608,10 +835,11 @@
       payload.subtitleMode = "auto";
       payload.subtitleTrack = subtitleTrack;
     }
+    if (audioTrack && audioTrack !== "auto") payload.audioTrack = audioTrack;
     send(payload);
   }
 
-  function performCast(entry, resume, subtitleTrack, deviceId) {
+  function performCast(entry, resume, subtitleTrack, deviceId, audioTrack) {
     const targetDeviceId = deviceId || state.selectedDeviceId;
     if (!targetDeviceId) {
       showToast("请先添加并选择一台电视", true);
@@ -632,11 +860,14 @@
     } else if (selected && selected.type === "dlna") {
       payload.subtitleMode = els.dlnaSubtitleMode.value;
     }
+    if (audioTrack && audioTrack !== "auto") payload.audioTrack = audioTrack;
     if (send(payload)) {
       state.currentTitle = entry.name;
       els.playerTitle.textContent = entry.name;
       state.castingDeviceId = targetDeviceId;
+      setPreparingCast(targetDeviceId, entry.name);
       updateDlnaBanner();
+      renderControls();
     }
   }
 
@@ -739,6 +970,13 @@
     });
   }
 
+  function queueAudioLabel(item) {
+    if (!item.audioTrack) return "自动音轨";
+    const embedded = /^embedded:(\d+)$/.exec(item.audioTrack);
+    if (embedded) return "内嵌音轨 " + embedded[1];
+    return item.audioTrack;
+  }
+
   function queueSubtitleLabel(item) {
     if (item.subtitleMode === "off") return "无字幕";
     if (item.subtitleTrack) {
@@ -793,8 +1031,9 @@
         name.className = "queue-name";
         const displayName = item.name || item.path || "";
         const subtitleLabel = queueSubtitleLabel(item);
-        name.textContent = displayName + "（" + subtitleLabel + "）";
-        name.title = displayName + " · " + subtitleLabel;
+        const audioLabel = queueAudioLabel(item);
+        name.textContent = displayName + "（" + audioLabel + " · " + subtitleLabel + "）";
+        name.title = displayName + " · " + audioLabel + " · " + subtitleLabel;
         const removeBtn = document.createElement("button");
         removeBtn.className = "secondary";
         removeBtn.textContent = "移除";
@@ -939,6 +1178,33 @@
     const isDlna = !!(selected && selected.type === "dlna");
     const canControl = !!(selected && selected.online && status);
     const tvState = status ? status.state : "idle";
+    const preparing = selected ? state.preparingCasts[selected.id] : null;
+    const playbackTitle =
+      selected && selected.playback && selected.playback.title ? selected.playback.title : "";
+    let title = playbackTitle;
+    if (!title && selected && selected.id === state.castingDeviceId && state.currentTitle && tvState !== "idle") {
+      title = state.currentTitle;
+    }
+    if (!title && preparing) title = preparing.title;
+    if (!title) {
+      if (tvState === "playing") {
+        title = "电视正在播放";
+      } else if (tvState === "paused") {
+        title = "电视已暂停";
+      } else if (tvState === "buffering") {
+        title = "电视缓冲中";
+      } else {
+        title = "未在播放";
+      }
+    }
+    if (preparing) {
+      els.castPreparingHint.hidden = false;
+      els.castPreparingHint.textContent = "正在准备「" + preparing.title + "」（处理字幕/音轨可能需要几秒）…";
+    } else {
+      els.castPreparingHint.hidden = true;
+      els.castPreparingHint.textContent = "";
+    }
+    els.playerTitle.textContent = title;
     els.stateBadge.textContent = tvState;
     els.stateBadge.className = "state-badge " + tvState;
     els.toggleBtn.disabled = !canControl || tvState === "idle";
@@ -971,7 +1237,6 @@
     }
 
     if (!status) {
-      els.playerTitle.textContent = "未在播放";
       els.seekSlider.value = "0";
       els.positionText.textContent = "00:00";
       els.durationText.textContent = "00:00";
@@ -985,17 +1250,6 @@
     }
     els.positionText.textContent = formatTime(state.draggingSeek ? Number(els.seekSlider.value) : position);
     els.durationText.textContent = formatTime(duration);
-    if (state.currentTitle) {
-      els.playerTitle.textContent = state.currentTitle;
-    } else if (tvState === "playing") {
-      els.playerTitle.textContent = "电视正在播放";
-    } else if (tvState === "paused") {
-      els.playerTitle.textContent = "电视已暂停";
-    } else if (tvState === "buffering") {
-      els.playerTitle.textContent = "电视缓冲中";
-    } else {
-      els.playerTitle.textContent = "未在播放";
-    }
   }
 
   function formatTime(ms) {
@@ -1032,8 +1286,9 @@
       state.files = [];
       state.filesOffset = 0;
       state.filesTotal = 0;
-      // 重新浏览/刷新目录时丢弃字幕轨缓存，避免新增或替换外挂字幕文件后仍使用旧列表。
+      // 重新浏览/刷新目录时丢弃字幕/音轨缓存，避免新增或替换媒体文件后仍使用旧列表。
       state.subtitleLists = {};
+      state.audioLists = {};
     } else if (state.filesOffset >= state.filesTotal) {
       return;
     }
@@ -1129,7 +1384,9 @@
       if (episode > 0 && episode <= 999 && !commonVideoNumber(episode)) return "E" + episode;
     }
     const bracket = /[\[\(]\s*(\d{1,4})\s*[\]\)]/g;
-    while ((match = bracket.exec(text))) {
+    for (;;) {
+      match = bracket.exec(text);
+      if (!match) break;
       const episode = Number(match[1]);
       if (episode > 0 && episode <= 999 && !commonVideoNumber(episode)) return "E" + episode;
     }
@@ -1272,12 +1529,16 @@
   });
 
   els.stopBtn.addEventListener("click", function () {
-    if (!state.selectedDeviceId) return;
-    if (state.castingDeviceId === state.selectedDeviceId) {
+    const deviceId = state.selectedDeviceId;
+    if (!deviceId) return;
+    if (state.castingDeviceId === deviceId) {
       state.castingDeviceId = null;
+      state.currentTitle = "";
       updateDlnaBanner();
     }
-    send({ type: "control", deviceId: state.selectedDeviceId, action: "stop" });
+    clearPreparingCast(deviceId, true);
+    renderControls();
+    send({ type: "control", deviceId: deviceId, action: "stop" });
   });
 
   els.refreshDevicesBtn.addEventListener("click", function () {
@@ -1331,6 +1592,7 @@
   function applyUpdateInfo(info) {
     if (state.desktopUpdateBusy) return;
     const version = info && info.version ? String(info.version) : "";
+    els.settingsTabDot.hidden = !version;
     els.desktopInstallUpdateBtn.hidden = !version;
     setInstallButton("立即更新", false);
     if (version) setUpdateStatus("发现新版本 v" + version);
@@ -1714,9 +1976,11 @@
   function renderTvDesktop() {
     const info = state.tvDesktop;
     if (!info) {
+      els.tvDesktopLoading.hidden = false;
       els.tvDesktopPanel.hidden = true;
       return;
     }
+    els.tvDesktopLoading.hidden = true;
     els.tvDesktopPanel.hidden = false;
 
     const apps = Array.isArray(info.apps) ? info.apps : [];
@@ -1912,6 +2176,7 @@
           : "安装 " + appName;
     if (guide && guide.method === "usb" && !state.tvDesktopBusy) els.tvDesktopInstallBtn.disabled = true;
     els.tvDesktopUninstallBtn.textContent = installKind === "launcher" ? "还原原桌面" : "卸载 " + appName;
+    els.tvDesktopLauncherRestoreWrap.hidden = installKind !== "launcher";
   }
 
   function renderTvDesktopStep(step) {
@@ -2149,6 +2414,18 @@
     });
   }
 
+  function initTabs() {
+    els.tabBtnCast.addEventListener("click", function () {
+      switchTab("cast");
+    });
+    els.tabBtnTvAssistant.addEventListener("click", function () {
+      switchTab("tv-assistant");
+    });
+    els.tabBtnSettings.addEventListener("click", function () {
+      switchTab("settings");
+    });
+  }
+
   els.connectBtn.addEventListener("click", function () {
     const token = els.consoleTokenInput.value.trim();
     if (token.length < 16) {
@@ -2182,6 +2459,7 @@
   }
 
   start();
+  initTabs();
   initDesktopSettings();
   initTvDesktop();
   initDlnaSubtitleMode();

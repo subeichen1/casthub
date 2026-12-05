@@ -19,7 +19,7 @@ CastHub 是家庭局域网内的单用户投屏工具，不是公网服务，也
 | 媒体文件 | PC 的 `MEDIA_DIR` | 只允许已认证控制台或持签名 URL 的播放器读取；不得越出媒体根目录 |
 | 控制面 | `/console`、`/api/files` | 只有持控制台令牌且来源合法的客户端可操作 |
 | 控制台令牌 | `console-token.txt` 或 `config.json` | 不进入 URL 访问日志、不回显给未认证连接 |
-| 电视配对 | Android TV 9417 | 8 位随机配对码，认证失败限速；状态只发给已认证连接 |
+| 电视配对 | Android TV 9417 | 8 位随机配对码；优先使用 challenge + PBKDF2 proof 握手，兼容旧版明文 token；认证失败限速；状态只发给已认证连接 |
 | 发布产物 | GitHub Release / 安装目录 | 来源可验证、完整性可校验、签名可追溯 |
 
 信任边界：
@@ -46,22 +46,24 @@ CastHub 是家庭局域网内的单用户投屏工具，不是公网服务，也
 
 1. **控制面保密性**：未持令牌者不能读取文件列表、添加/移除设备、投屏或控制播放。
 2. **媒体访问控制**：`/media` 只能读取 `MEDIA_DIR` 内的普通文件；符号链接/junction 不得越界。
-3. **来源校验**：浏览器控制台 WebSocket 必须校验 `Origin`，降低跨站 WebSocket 劫持风险。
-4. **电视配对安全**：配对码至少 8 位随机数字；认证失败有限速；未认证连接收不到设备状态。
+3. **来源校验**：浏览器控制台 WebSocket 校验 `Origin`：跨源浏览器来源被拒绝；不带 `Origin` 的非浏览器客户端可以连接，但仍必须携带有效控制台令牌，降低跨站 WebSocket 劫持风险。
+4. **电视配对安全**：电视端生成 8 位 `SecureRandom` 配对码（中枢接口兼容 6-8 位数字输入）；优先使用 challenge + PBKDF2 proof 握手，旧版电视可回退明文 token；认证失败有限速；未认证连接收不到设备状态。
 5. **DLNA 输入安全**：只允许 http/https、无凭据、解析后位于同网段或私网的 URL；限制响应体大小和设备数量。
 6. **可用性**：连接数、消息大小、设备数、轮询和日志均有上限。
 7. **供应链完整性**：发布产物必须有签名或校验和；CI 使用锁文件、完整依赖审计（生产与开发）和 SBOM。
 
 ## 5. 已实施的控制
 
-- 控制台：`CONSOLE_TOKEN`/`console-token.txt` 令牌、`Origin` 校验、连接数上限 32、消息上限 64 KiB、每连接 120 条/10 秒、认证失败 10 次/IP/60 秒封禁。
+- 控制台：`CONSOLE_TOKEN`/`console-token.txt` 令牌、浏览器 `Origin` 同源校验（无 `Origin` 的非浏览器客户端仍必须持有效令牌）、连接数上限 32、消息上限 64 KiB、每连接 120 条/10 秒、认证失败 10 次/IP/60 秒封禁。
 - 媒体：`/api/files` 需要令牌；`/media` 需要 HMAC-SHA256 签名 URL（`expires`+`sig`，默认 24 小时）或令牌；路径经 `realpath` 校验并拒绝符号链接。
-- 电视：8 位 `SecureRandom` 配对码；`hello` 携带协议版本 1；认证失败限速；`sendStatus` 仅广播给已认证连接；播放 URL 仅允许 http/https。
+- 电视：8 位 `SecureRandom` 配对码（中枢接口兼容 6-8 位数字输入）；建连后电视端发送 16 字节随机 `challenge` nonce，中枢以 `proof = base64url(PBKDF2-HMAC-SHA1(配对码, nonce + ":" + clientId + ":" + version, 100000 次, 256 bit))` 回应；旧版电视可回退明文 `token`；`hello` 携带协议版本 1；认证失败限速；`sendStatus` 仅广播给已认证连接；播放 URL 仅允许 http/https。
 - DLNA：SSDP `LOCATION` 与 SOAP URL 白名单（同网段/私网、禁止回环，测试可用 `DLNA_ALLOW_LOOPBACK=1`）；响应体上限 512 KiB；设备上限 64；5 分钟清理失效设备。
-- 日志：服务端日志轮转 5 MiB × 3；桌面壳日志轮转 5 MiB × 1；签名媒体 URL 不写入日志。
+- 日志：服务端日志轮转 5 MiB × 3；桌面壳日志轮转 5 MiB × 3；签名媒体 URL 不写入日志。
 - 发布：Windows Authenticode 与 Android release keystore 由 CI Secrets 注入；Release 生成 `checksums.txt`；CI 执行 `npm ci`、类型检查、完整依赖 `npm audit --audit-level=high` 和 CycloneDX SBOM。
-- 第三方 TV 应用：仅索引上游 GitHub Releases；APK 仅在具备合法 SHA-256 时启用镜像，下载后强制校验；镜像前缀仅允许 `github.com`、`raw.githubusercontent.com`、`objects.githubusercontent.com`；GitHub Token 仅发送至 `api.github.com`，镜像与下载节点不携带 `Authorization`；详见 README 的「下载安全与容错边界」。
-- 桌面自动更新：检查与下载复用 `network.proxy`；`CastHub.exe` 仅在 `checksums.txt` 提供合法 SHA-256 时启用 `network.githubMirror`，`checksums.txt` 始终从 GitHub 原始地址获取；下载支持同源 `Range` 续传、多源回退，并同时执行 SHA-256 与 Authenticode 校验。
+- 第三方 TV 应用：仅索引上游 GitHub Releases；APK 仅在具备合法 SHA-256 时启用镜像，下载后强制校验；镜像仅用于 `github.com`、`raw.githubusercontent.com`、`objects.githubusercontent.com` 的原始资产地址，镜像前缀本身须为公网 HTTPS，禁止凭据、查询串、局域网或回环地址；GitHub Token 仅发送至 `api.github.com`，镜像与下载节点不携带 `Authorization`；详见 README 的「下载安全与容错边界」。
+- 桌面自动更新：检查与下载复用 `network.proxy`，线路顺序为配置代理 / 系统网络栈 / 直连（无显式代理时系统默认线路优先）；GitHub API 失败时依次回退 `releases.atom` 与 `releases/latest` 重定向。`CastHub.exe` 优先使用 Release API 提供的 SHA-256 digest，缺失时才从 GitHub 原始地址获取 `checksums.txt`；具备可信 SHA-256 时才启用 `network.githubMirror` 与内置镜像，下载支持同源 `Range` 续传并同时执行 SHA-256 与 Authenticode 校验。应用启动 15 秒后清理便携版 `.old` 备份及 `update-cache` 中当前版本或超过 24 小时的旧安装包/元数据（单文件异常不影响主进程）。
+- 媒体缓存：内嵌字幕/音轨重封装副本使用 `embedded-subtitles` 缓存目录，默认总容量上限 10 GiB（LRU 淘汰），最近 2 小时活跃访问的文件受保护，并在 `ffmpeg` 写入前执行磁盘剩余空间预检，空间不足时清理缓存后仍不足则拒绝启动写入。
+- Authenticode 校验：受系统信任的正式 CA 证书（`Valid`）在签名主体匹配 `desktop.updateSignerSubject` 后直接放行；自签名开发证书（`UnknownError`）除匹配 Subject 外，若配置了 `desktop.updateSignerThumbprints`（支持多指纹数组以便证书轮换过渡）必须命中白名单；未配置时自动以当前运行便携版 `.exe` 的证书指纹作为固定基准（无法读取基准时拒绝）；安装脚本 `scripts/install.ps1` 支持可选 `-SignerThumbprints` 固定证书指纹。
 
 ## 6. 隐私说明
 
@@ -75,7 +77,7 @@ CastHub 是家庭局域网内的单用户投屏工具，不是公网服务，也
 
 发布前必须满足：
 
-1. Windows `CastHub.exe` 通过 Authenticode 校验（`Get-AuthenticodeSignature` 为 `Valid`；开发自签名测试版可为 `UnknownError`，但签名主体必须与 `desktop.updateSignerSubject` / 安装器 `-SignerSubject` 匹配）。
+1. Windows `CastHub.exe` 通过 Authenticode 校验：正式 CA 证书（`Valid`）在签名主体匹配 `desktop.updateSignerSubject`（安装器 `-SignerSubject`）后放行；开发自签名证书（`UnknownError`）除主体匹配外，若配置 `desktop.updateSignerThumbprints`（支持多指纹数组用于轮换过渡）必须命中白名单，未配置时须以当前运行便携版 `.exe` 的证书指纹作为固定基准，无法读取基准则拒绝；安装脚本 `scripts/install.ps1` 支持可选 `-SignerThumbprints`。
 2. Android APK 使用 release keystore 签名，禁止发布 `app-debug.apk`。
 3. Release 附带 `checksums.txt`，安装脚本默认校验 SHA-256；无校验和时必须显式 `-AllowUnsigned` / `CASTHUB_ALLOW_UNVERIFIED=1`。
 4. CI 的 `npm audit --audit-level=high` 通过；SBOM 作为构建产物保留。
@@ -84,7 +86,7 @@ CastHub 是家庭局域网内的单用户投屏工具，不是公网服务，也
 ## 8. 安全验收清单
 
 - [ ] 未带令牌访问 `/console` 返回 1008，访问 `/api/files` 返回 401。
-- [ ] 未带 `Origin` 或跨源 `Origin` 的 WebSocket 被拒绝。
+- [ ] 跨源 `Origin` 的浏览器 WebSocket 被拒绝；不带 `Origin` 的非浏览器客户端仅在携带有效控制台令牌时被放行。
 - [ ] 直接访问未签名的 `/media/<file>` 返回 401；过期签名返回 401。
 - [ ] 在 `MEDIA_DIR` 放置指向外部的 symlink/junction 后，列表不显示且直接访问被拒绝。
 - [ ] 电视端错误配对码连续失败 10 次后被限速 60 秒。

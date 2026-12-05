@@ -6,12 +6,13 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import type { MediaFileEntry } from "./types";
 import { MEDIA_URL_TTL_MS, safeTokenEquals, signMediaPath, verifyMediaPath } from "./security";
+import { markEmbeddedCacheAccessed } from "./embedded-subtitles";
 import {
   decodeSubtitleBuffer,
   findSubtitleCandidates,
   selectSubtitle,
   subtitleToSrt,
-  type SubtitleFormat
+  type SubtitleFormat,
 } from "./subtitles";
 
 const MIME_TYPES: Record<string, string> = {
@@ -33,7 +34,7 @@ const MIME_TYPES: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",
-  ".txt": "text/plain; charset=utf-8"
+  ".txt": "text/plain; charset=utf-8",
 };
 
 export interface FileRouteOptions {
@@ -76,7 +77,7 @@ export function buildSubtitleUrl(
   publicBaseUrl: string,
   mediaRoot: string,
   subtitlePath: string,
-  signingKey: Buffer
+  signingKey: Buffer,
 ): string {
   const rel = path.relative(mediaRoot, subtitlePath).split(path.sep).join("/");
   const expires = Date.now() + MEDIA_URL_TTL_MS;
@@ -89,7 +90,7 @@ export function buildEmbeddedSubtitleUrl(
   publicBaseUrl: string,
   cacheRoot: string,
   subtitlePath: string,
-  signingKey: Buffer
+  signingKey: Buffer,
 ): string {
   const rel = path.relative(cacheRoot, subtitlePath).split(path.sep).join("/");
   const expires = Date.now() + MEDIA_URL_TTL_MS;
@@ -103,7 +104,7 @@ export function buildEmbeddedMediaUrl(
   cacheRoot: string,
   mediaPath: string,
   signingKey: Buffer,
-  subtitlePath?: string
+  subtitlePath?: string,
 ): string {
   const rel = path.relative(cacheRoot, mediaPath).split(path.sep).join("/");
   const expires = Date.now() + MEDIA_URL_TTL_MS;
@@ -136,7 +137,7 @@ function toEntry(root: string, fullPath: string, name: string, isDir: boolean, s
 
 function headerToken(request: FastifyRequest): string {
   const raw = request.headers["x-casthub-token"];
-  return Array.isArray(raw) ? raw[0] ?? "" : String(raw ?? "");
+  return Array.isArray(raw) ? (raw[0] ?? "") : String(raw ?? "");
 }
 
 function queryToken(request: FastifyRequest): string {
@@ -163,7 +164,7 @@ async function sendFileWithRange(
   handle: fsp.FileHandle,
   stat: fs.Stats,
   contentType: string,
-  captionInfoUrl?: string
+  captionInfoUrl?: string,
 ): Promise<unknown> {
   try {
     const size = stat.size;
@@ -238,7 +239,7 @@ async function sendFileWithRange(
 export async function registerFileRoutes(
   app: FastifyInstance,
   mediaRoot: string,
-  options: FileRouteOptions
+  options: FileRouteOptions,
 ): Promise<void> {
   const rootReal = await fsp.realpath(mediaRoot);
   await fsp.mkdir(options.embeddedCacheDir, { recursive: true });
@@ -279,7 +280,7 @@ export async function registerFileRoutes(
     }
     entries.sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-      return a.name.localeCompare(b.name, "zh-CN");
+      return a.name.localeCompare(b.name, "zh-CN", { numeric: true });
     });
     const page = entries.slice(offset, offset + limit);
     // 只对当前页的文件取 stat，避免大目录下逐项系统调用。
@@ -293,14 +294,14 @@ export async function registerFileRoutes(
           } catch {
             entry.size = 0;
           }
-        })
+        }),
     );
     return reply.send({
       entries: page,
       total: entries.length,
       offset,
       limit,
-      hasMore: offset + page.length < entries.length
+      hasMore: offset + page.length < entries.length,
     });
   });
 
@@ -343,7 +344,7 @@ export async function registerFileRoutes(
         .code(200);
       if (request.method === "HEAD") return reply.send();
       return reply.send(utf8);
-    }
+    },
   });
 
   app.route({
@@ -366,6 +367,7 @@ export async function registerFileRoutes(
         return reply.code(404).send({ error: "not found" });
       }
       if (!stat.isFile()) return reply.code(404).send({ error: "not found" });
+      markEmbeddedCacheAccessed(target);
       if (stat.size > MAX_SUBTITLE_BYTES) return reply.code(413).send({ error: "subtitle too large" });
       let raw: Buffer;
       try {
@@ -380,7 +382,7 @@ export async function registerFileRoutes(
         .code(200);
       if (request.method === "HEAD") return reply.send();
       return reply.send(raw);
-    }
+    },
   });
 
   app.route({
@@ -410,6 +412,7 @@ export async function registerFileRoutes(
         await handle.close();
         return reply.code(404).send({ error: "not found" });
       }
+      markEmbeddedCacheAccessed(target);
 
       let captionInfoUrl: string | undefined;
       const subtitleDisabled = query.subtitles === "0";
@@ -426,11 +429,16 @@ export async function registerFileRoutes(
         }
         const srtStat = srtPath ? await fsp.stat(srtPath).catch(() => null) : null;
         if (srtPath && srtStat?.isFile()) {
-          captionInfoUrl = buildEmbeddedSubtitleUrl(options.publicBaseUrl, embeddedRootReal, srtPath, options.mediaSigningKey);
+          captionInfoUrl = buildEmbeddedSubtitleUrl(
+            options.publicBaseUrl,
+            embeddedRootReal,
+            srtPath,
+            options.mediaSigningKey,
+          );
         }
       }
       await sendFileWithRange(request, reply, handle, stat, mimeTypeOf(target), captionInfoUrl);
-    }
+    },
   });
 
   app.route({
@@ -504,7 +512,13 @@ export async function registerFileRoutes(
             start = Number(startRaw);
             end = endRaw === "" ? size - 1 : Number(endRaw);
           }
-          if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= size || size === 0) {
+          if (
+            !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(end) ||
+            start > end ||
+            start >= size ||
+            size === 0
+          ) {
             await handle.close();
             return reply.code(416).header("Content-Range", `bytes */${size}`).send({ error: "range not satisfiable" });
           }
@@ -524,7 +538,7 @@ export async function registerFileRoutes(
           if (selected) {
             reply.header(
               "CaptionInfo.sec",
-              buildSubtitleUrl(options.publicBaseUrl, rootReal, selected.path, options.mediaSigningKey)
+              buildSubtitleUrl(options.publicBaseUrl, rootReal, selected.path, options.mediaSigningKey),
             );
           }
         }
@@ -542,6 +556,6 @@ export async function registerFileRoutes(
         await handle.close().catch(() => undefined);
         throw error;
       }
-    }
+    },
   });
 }

@@ -60,10 +60,21 @@ data class PlaySubtitle(
     val streamIndex: Int = -1
 )
 
+/** 音轨选择：由中枢在投屏前确定，随播放指令一起下发。 */
+data class PlayAudio(
+    val source: String,
+    val streamIndex: Int = -1,
+    val audioIndex: Int = -1,
+    val language: String = "",
+    val title: String = "",
+    val codec: String = ""
+)
+
 /** 中枢下发的一条播放指令。 */
 data class PlayCommand(
     val url: String,
     val title: String,
     val mimeType: String,
-    val subtitle: PlaySubtitle? = null
+    val subtitle: PlaySubtitle? = null,
+    val audio: PlayAudio? = null
 )
