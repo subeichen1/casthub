@@ -56,14 +56,15 @@ CastHub 是家庭局域网内的单用户投屏工具，不是公网服务，也
 
 - 控制台：`CONSOLE_TOKEN`/`console-token.txt` 令牌、浏览器 `Origin` 同源校验（无 `Origin` 的非浏览器客户端仍必须持有效令牌）、连接数上限 32、消息上限 64 KiB、每连接 120 条/10 秒、认证失败 10 次/IP/60 秒封禁。
 - 媒体：`/api/files` 需要令牌；`/media` 需要 HMAC-SHA256 签名 URL（`expires`+`sig`，默认 24 小时）或令牌；路径经 `realpath` 校验并拒绝符号链接。
-- 电视：8 位 `SecureRandom` 配对码（中枢接口兼容 6-8 位数字输入）；建连后电视端发送 16 字节随机 `challenge` nonce，中枢以 `proof = base64url(PBKDF2-HMAC-SHA1(配对码, nonce + ":" + clientId + ":" + version, 100000 次, 256 bit))` 回应；旧版电视可回退明文 `token`；`hello` 携带协议版本 1；认证失败限速；`sendStatus` 仅广播给已认证连接；播放 URL 仅允许 http/https。
+- 电视：8 位 `SecureRandom` 配对码（中枢接口兼容 6-8 位数字输入）；建连后电视端发送 16 字节随机 `challenge` nonce，中枢以 `proof = base64url(PBKDF2-HMAC-SHA1(配对码, nonce + ":" + clientId + ":" + version, 100000 次, 256 bit))` 回应；旧版电视可回退明文 `token`；`hello` 携带协议版本 1；认证失败限速；`sendStatus` 仅广播给已认证连接；播放 URL 仅允许 http/https；PBKDF2 计算使用异步 `crypto.pbkdf2`，不阻塞媒体流事件循环。
 - DLNA：SSDP `LOCATION` 与 SOAP URL 白名单（同网段/私网、禁止回环，测试可用 `DLNA_ALLOW_LOOPBACK=1`）；响应体上限 512 KiB；设备上限 64；5 分钟清理失效设备。
 - 日志：服务端日志轮转 5 MiB × 3；桌面壳日志轮转 5 MiB × 3；签名媒体 URL 不写入日志。
 - 发布：Windows Authenticode 与 Android release keystore 由 CI Secrets 注入；Release 生成 `checksums.txt`；CI 执行 `npm ci`、类型检查、完整依赖 `npm audit --audit-level=high` 和 CycloneDX SBOM。
 - 第三方 TV 应用：仅索引上游 GitHub Releases；APK 仅在具备合法 SHA-256 时启用镜像，下载后强制校验；镜像仅用于 `github.com`、`raw.githubusercontent.com`、`objects.githubusercontent.com` 的原始资产地址，镜像前缀本身须为公网 HTTPS，禁止凭据、查询串、局域网或回环地址；GitHub Token 仅发送至 `api.github.com`，镜像与下载节点不携带 `Authorization`；详见 README 的「下载安全与容错边界」。
-- 桌面自动更新：检查与下载复用 `network.proxy`，线路顺序为配置代理 / 系统网络栈 / 直连（无显式代理时系统默认线路优先）；GitHub API 失败时依次回退 `releases.atom` 与 `releases/latest` 重定向。`CastHub.exe` 优先使用 Release API 提供的 SHA-256 digest，缺失时才从 GitHub 原始地址获取 `checksums.txt`；具备可信 SHA-256 时才启用 `network.githubMirror` 与内置镜像，下载支持同源 `Range` 续传并同时执行 SHA-256 与 Authenticode 校验。应用启动 15 秒后清理便携版 `.old` 备份及 `update-cache` 中当前版本或超过 24 小时的旧安装包/元数据（单文件异常不影响主进程）。
+- 桌面自动更新：检查与下载复用 `network.proxy`，线路顺序为配置代理 / 系统网络栈 / 直连（无显式代理时系统默认线路优先）；GitHub API 失败时依次回退 `releases.atom` 与 `releases/latest` 重定向。`CastHub.exe` 优先使用 Release API 提供的 SHA-256 digest，缺失时才从 GitHub 原始地址获取 `checksums.txt`；具备可信 SHA-256 时才启用 `network.githubMirror` 与内置默认镜像；下载前优先读取本地缓存目录 `catalog-cache.json` 中的动态镜像（经公网 HTTPS 白名单过滤），无可用项时回退内置默认镜像，下载支持同源 `Range` 续传并同时执行 SHA-256 与 Authenticode 校验。应用启动 15 秒后清理便携版 `.old` 备份及 `update-cache` 中当前版本或超过 24 小时的旧安装包/元数据（单文件异常不影响主进程）。
 - 媒体缓存：内嵌字幕/音轨重封装副本使用 `embedded-subtitles` 缓存目录，默认总容量上限 10 GiB（LRU 淘汰），最近 2 小时活跃访问的文件受保护，并在 `ffmpeg` 写入前执行磁盘剩余空间预检，空间不足时清理缓存后仍不足则拒绝启动写入。
 - Authenticode 校验：受系统信任的正式 CA 证书（`Valid`）在签名主体匹配 `desktop.updateSignerSubject` 后直接放行；自签名开发证书（`UnknownError`）除匹配 Subject 外，若配置了 `desktop.updateSignerThumbprints`（支持多指纹数组以便证书轮换过渡）必须命中白名单；未配置时自动以当前运行便携版 `.exe` 的证书指纹作为固定基准（无法读取基准时拒绝）；安装脚本 `scripts/install.ps1` 支持可选 `-SignerThumbprints` 固定证书指纹。
+- 安装脚本：`scripts/install.ps1` 支持可选 `-Mirror` 加速下载 `.exe`，镜像前缀仅允许公网 HTTPS、无凭据、无查询串，禁止私网/回环；`checksums.txt` 始终只从 GitHub 官方原始地址获取，镜像下载失败时自动回退 GitHub 原地址。
 
 ## 6. 隐私说明
 

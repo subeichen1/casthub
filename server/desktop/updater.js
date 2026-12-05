@@ -140,6 +140,45 @@ function normalizeThumbprintList(value) {
   return result;
 }
 
+/** 目录缓存上限；超过时按损坏/不可用处理，避免把超大文件读入内存。 */
+const MAX_CATALOG_CACHE_BYTES = 512 * 1024;
+
+/** 规范化镜像前缀并过滤非法项；非 HTTPS、凭据、查询串、私网/回环均拒绝。 */
+function collectMirrorPrefixes(values) {
+  const result = [];
+  for (const value of Array.isArray(values) ? values : []) {
+    if (typeof value !== "string" || !value.trim()) continue;
+    const prefix = value.trim().replace(/\/+$/, "");
+    if (!prefix || !isAllowedDownloadUrl(prefix, { mirrorPrefix: true })) continue;
+    if (!result.includes(prefix)) result.push(prefix);
+  }
+  return result;
+}
+
+/** 从服务端写入的 catalog-cache.json 中读取动态 mirrors；任何异常都安全返回空数组。 */
+function readCachedCatalogMirrors(cacheFilePath) {
+  if (typeof cacheFilePath !== "string" || !cacheFilePath.trim()) return [];
+  try {
+    const stat = fs.statSync(cacheFilePath);
+    if (!stat.isFile() || stat.size > MAX_CATALOG_CACHE_BYTES) return [];
+    const parsed = JSON.parse(fs.readFileSync(cacheFilePath, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+    const payload = parsed.payload;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
+    return collectMirrorPrefixes(payload.mirrors);
+  } catch {
+    return [];
+  }
+}
+
+/** 动态目录镜像优先，默认 GitHub 镜像兜底；统一过滤并去重。 */
+function mergeUpdateMirrors(catalogMirrors, fallbackMirrors = DEFAULT_GITHUB_MIRRORS) {
+  return collectMirrorPrefixes([
+    ...(Array.isArray(catalogMirrors) ? catalogMirrors : []),
+    ...(Array.isArray(fallbackMirrors) ? fallbackMirrors : []),
+  ]);
+}
+
 /**
  * 计算 Authenticode 签名校验结果。
  * Valid（受系统信任的 CA 证书）直接放行；UnknownError（自签名）按指纹白名单、
@@ -750,6 +789,8 @@ module.exports = {
   normalizeSha256,
   normalizeThumbprint,
   normalizeThumbprintList,
+  readCachedCatalogMirrors,
+  mergeUpdateMirrors,
   wildcardMatch,
   evaluateAuthenticodeSignature,
   normalizeRepoSlug,

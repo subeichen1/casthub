@@ -1,0 +1,28 @@
+services:
+  casthub:
+    build: .
+    container_name: casthub
+    restart: unless-stopped
+    # 使用 host 网络：SSDP 多播自动发现 DLNA 设备，并让同一局域网内的电视/手机直接访问服务。
+    network_mode: host
+    volumes:
+      - ./data:/data
+      # 将左侧替换为自己的电影/剧集目录；容器内只读访问，避免误删媒体文件。
+      - ./media:/media:ro
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "9420"
+      MEDIA_DIR: "/media"
+      DATA_DIR: "/data"
+      CASTHUB_CONFIG_DIR: "/data"
+      TZ: "Asia/Shanghai"
+      # 可选：反向代理/公网访问时指定对外地址
+      # PUBLIC_BASE_URL: "http://192.168.1.10:9420"
+      # 可选：固定控制台访问令牌（至少 16 个字符）
+      # CONSOLE_TOKEN: "replace-with-a-long-token"
+      # 可选：AP 隔离或多播受限时手动注入 DLNA 设备（逗号分隔的 device.xml URL）
+      # DLNA_SEED: "http://192.168.1.20:49152/device.xml"
+      # 可选：内嵌字幕缓存上限（字节，默认 10 GiB）
+      # CASTHUB_EMBEDDED_CACHE_MAX_BYTES: "10737418240"
+      # 可选：网络代理（host 网络下直接使用宿主机回环地址）
+      # CASTHUB_PROXY: "http://127.0.0.1:7890"

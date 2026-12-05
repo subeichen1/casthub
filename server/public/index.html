@@ -134,6 +134,10 @@
     .empty { color: var(--muted); font-size: 13px; padding: 12px 0; text-align: center; }
     .breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); margin-bottom: 10px; }
     .breadcrumb a { color: var(--cyan); cursor: pointer; text-decoration: none; }
+    .file-search-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .file-search-row input { flex: 1; min-width: 0; }
+    .file-search-row button { flex: 0 0 auto; }
+    .file-subpath { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .file-list { display: flex; flex-direction: column; gap: 6px; max-height: 520px; overflow: auto; }
     .file-row {
       display: grid;
@@ -480,6 +484,11 @@
         <button id="toggleFileNamesBtn" class="secondary small" type="button" aria-pressed="false">完整名称</button>
       </div>
       <div id="breadcrumb" class="breadcrumb"></div>
+      <div class="file-search-row">
+        <input id="fileSearchInput" type="text" placeholder="搜索当前目录及子目录文件名…" autocomplete="off" />
+        <button id="fileSearchClearBtn" class="secondary small" type="button" hidden>清空</button>
+      </div>
+      <div id="fileSearchHint" class="hint" hidden style="margin-top:0;margin-bottom:8px"></div>
       <div id="fileList" class="file-list">
         <div class="empty">正在加载…</div>
       </div>

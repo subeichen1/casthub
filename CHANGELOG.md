@@ -10,6 +10,10 @@
 - 按设备引入投屏代际锁（`castEpoch`）与 DLNA 内部 `playSeq`，消除快速连续切换投屏、准备中途停止与续播延迟窗口的并发竞态。
 - 控制台顶部重构为「投屏播放 / 电视助手 / 设置」三标签导航，电视助手改为按需懒加载，桌面更新在设置标签显示提示圆点。
 - 增强 Windows 自动更新与安装脚本的自签名 Authenticode 证书指纹校验（支持 `desktop.updateSignerThumbprints` 多指纹轮换白名单与便携版当前证书指纹自钉）。
+- 电视端 challenge 认证改用异步 `crypto.pbkdf2`，消除多设备重连对媒体流事件循环的阻塞。
+- 桌面自动更新优先读取本地缓存目录 `catalog-cache.json` 中的动态镜像并回退内置镜像；Windows 安装脚本 `scripts/install.ps1` 新增可选 `-Mirror` 参数（仅加速 `.exe` 下载，`checksums.txt` 始终只从 GitHub 官方获取）。
+- 媒体库 `/api/files` 新增有界递归关键字搜索（`?q=`）与控制台实时搜索框（支持防抖、多关键词、子目录路径展示与上限截断提示）。
+- 新增官方 `Dockerfile`、`docker-compose.yml` 与 `.dockerignore`（多阶段构建、内置 `ffmpeg`、`host` 网络支持 SSDP 自动发现，面向 Linux / NAS 部署）。
 
 ### 修复
 

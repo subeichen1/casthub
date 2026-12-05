@@ -10,6 +10,10 @@
     files: [],
     filesOffset: 0,
     filesTotal: 0,
+    searchQuery: "",
+    searchTruncated: false,
+    searchDebounceTimer: null,
+    filesRequestToken: 0,
     currentPath: "",
     showFullFileNames: false,
     tvStatus: null,
@@ -93,6 +97,9 @@
     clearHistoryBtn: document.getElementById("clearHistoryBtn"),
     dlnaBanner: document.getElementById("dlnaBanner"),
     breadcrumb: document.getElementById("breadcrumb"),
+    fileSearchInput: document.getElementById("fileSearchInput"),
+    fileSearchClearBtn: document.getElementById("fileSearchClearBtn"),
+    fileSearchHint: document.getElementById("fileSearchHint"),
     fileList: document.getElementById("fileList"),
     toggleFileNamesBtn: document.getElementById("toggleFileNamesBtn"),
     playerTitle: document.getElementById("playerTitle"),
@@ -1280,6 +1287,48 @@
     return (bytes / 1024 / 1024 / 1024).toFixed(2) + " GB";
   }
 
+  function clearFileSearch() {
+    if (state.searchDebounceTimer) {
+      clearTimeout(state.searchDebounceTimer);
+      state.searchDebounceTimer = null;
+    }
+    state.searchQuery = "";
+    state.searchTruncated = false;
+    if (els.fileSearchInput) els.fileSearchInput.value = "";
+    if (els.fileSearchClearBtn) els.fileSearchClearBtn.hidden = true;
+    if (els.fileSearchHint) {
+      els.fileSearchHint.hidden = true;
+      els.fileSearchHint.textContent = "";
+    }
+  }
+
+  function updateFileSearchHint() {
+    if (!els.fileSearchHint || !els.fileSearchClearBtn) return;
+    els.fileSearchClearBtn.hidden = !state.searchQuery;
+    if (!state.searchQuery) {
+      els.fileSearchHint.hidden = true;
+      els.fileSearchHint.textContent = "";
+      return;
+    }
+    els.fileSearchHint.hidden = false;
+    let text = "找到 " + state.filesTotal + " 项匹配";
+    if (state.searchTruncated) text += "（已达扫描上限，请输入更精确关键词或进入子目录缩小范围）";
+    els.fileSearchHint.textContent = text;
+  }
+
+  function fileSearchSubpath(entry) {
+    if (!state.searchQuery || !entry || !entry.path) return "";
+    let relative = entry.path;
+    if (state.currentPath) {
+      const prefix = state.currentPath + "/";
+      if (!relative.startsWith(prefix)) return "";
+      relative = relative.slice(prefix.length);
+    }
+    const slash = relative.lastIndexOf("/");
+    if (slash <= 0) return "";
+    return relative.slice(0, slash + 1);
+  }
+
   function loadFiles(path, append) {
     if (!append) {
       state.currentPath = path || "";
@@ -1293,10 +1342,14 @@
       return;
     }
     const offset = append ? state.filesOffset : 0;
-    fetch("/api/files?path=" + encodeURIComponent(state.currentPath) + "&limit=200&offset=" + offset, {
+    const reqToken = ++state.filesRequestToken;
+    let url = "/api/files?path=" + encodeURIComponent(state.currentPath) + "&limit=200&offset=" + offset;
+    if (state.searchQuery) url += "&q=" + encodeURIComponent(state.searchQuery);
+    fetch(url, {
       headers: { "x-casthub-token": state.consoleToken },
     })
       .then(function (response) {
+        if (reqToken !== state.filesRequestToken) return null;
         if (response.status === 401) {
           showAuthGate("访问令牌无效或已过期，请重新输入。");
           throw new Error("unauthorized");
@@ -1305,14 +1358,17 @@
         return response.json();
       })
       .then(function (data) {
+        if (!data || reqToken !== state.filesRequestToken) return;
         const entries = Array.isArray(data.entries) ? data.entries : [];
         state.files = append ? state.files.concat(entries) : entries;
         state.filesOffset = offset + entries.length;
         state.filesTotal = Number(data.total) || state.files.length;
+        state.searchTruncated = Boolean(data.truncated);
         renderBreadcrumb();
         renderFiles();
       })
       .catch(function (error) {
+        if (reqToken !== state.filesRequestToken) return;
         if (error.message !== "unauthorized") showToast("读取文件列表失败: " + error.message, true);
       });
   }
@@ -1322,6 +1378,7 @@
     const root = document.createElement("a");
     root.textContent = "媒体库";
     root.addEventListener("click", function () {
+      clearFileSearch();
       loadFiles("");
     });
     els.breadcrumb.appendChild(root);
@@ -1337,6 +1394,7 @@
       link.textContent = part;
       const target = accumulated;
       link.addEventListener("click", function () {
+        clearFileSearch();
         loadFiles(target);
       });
       els.breadcrumb.appendChild(link);
@@ -1401,8 +1459,12 @@
 
   function renderFiles() {
     if (!state.files.length) {
-      els.fileList.innerHTML = '<div class="empty">此目录为空（把视频放入 MEDIA_DIR 后刷新）</div>';
+      const emptyText = state.searchQuery
+        ? "未找到匹配的文件或文件夹"
+        : "此目录为空（把视频放入 MEDIA_DIR 后刷新）";
+      els.fileList.innerHTML = '<div class="empty">' + emptyText + "</div>";
       els.loadMoreBtn.hidden = true;
+      updateFileSearchHint();
       return;
     }
     els.fileList.innerHTML = "";
@@ -1410,6 +1472,7 @@
       const row = document.createElement("div");
       row.className = "file-row" + (entry.isDir ? " dir" : "");
       const episode = entry.isDir ? "" : extractEpisodeLabel(entry.name);
+      const subpath = fileSearchSubpath(entry);
       const title = entry.name + (entry.mimeType ? " · " + entry.mimeType : "");
       row.innerHTML =
         '<span class="file-icon">' +
@@ -1421,7 +1484,9 @@
         escapeHtml(title) +
         '">' +
         escapeHtml(entry.name) +
-        "</span></div>" +
+        "</span>" +
+        (subpath ? '<span class="file-subpath">' + escapeHtml(subpath) + "</span>" : "") +
+        "</div>" +
         '<span class="file-mime">' +
         escapeHtml(entry.mimeType || (entry.isDir ? "文件夹" : "")) +
         "</span>" +
@@ -1431,6 +1496,7 @@
         '<div class="file-actions"></div>';
       if (entry.isDir) {
         row.addEventListener("click", function () {
+          clearFileSearch();
           loadFiles(entry.path);
         });
       } else {
@@ -1476,7 +1542,42 @@
     });
     els.loadMoreBtn.hidden = state.filesOffset >= state.filesTotal;
     els.loadMoreBtn.textContent = "加载更多（" + state.filesOffset + "/" + state.filesTotal + "）";
+    updateFileSearchHint();
   }
+
+  function applyFileSearch() {
+    if (state.searchDebounceTimer) {
+      clearTimeout(state.searchDebounceTimer);
+      state.searchDebounceTimer = null;
+    }
+    state.searchQuery = els.fileSearchInput.value.trim();
+    els.fileSearchClearBtn.hidden = !state.searchQuery;
+    loadFiles(state.currentPath, false);
+  }
+
+  els.fileSearchInput.addEventListener("input", function () {
+    if (state.searchDebounceTimer) clearTimeout(state.searchDebounceTimer);
+    state.searchDebounceTimer = setTimeout(function () {
+      state.searchDebounceTimer = null;
+      applyFileSearch();
+    }, 250);
+  });
+
+  els.fileSearchInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      applyFileSearch();
+    } else if (event.key === "Escape" && els.fileSearchInput.value) {
+      event.preventDefault();
+      clearFileSearch();
+      loadFiles(state.currentPath, false);
+    }
+  });
+
+  els.fileSearchClearBtn.addEventListener("click", function () {
+    clearFileSearch();
+    loadFiles(state.currentPath, false);
+  });
 
   els.loadMoreBtn.addEventListener("click", function () {
     loadFiles(state.currentPath, true);

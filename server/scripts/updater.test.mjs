@@ -23,6 +23,8 @@ const {
   normalizeSha256,
   normalizeThumbprint,
   normalizeThumbprintList,
+  readCachedCatalogMirrors,
+  mergeUpdateMirrors,
   evaluateAuthenticodeSignature,
   wildcardMatch,
   parseChecksums,
@@ -523,6 +525,63 @@ test("evaluateAuthenticodeSignature trusts Valid signatures and enforces subject
     { expectedSubject: "CN=CastHub Development*" },
   );
   assert.equal(emptySubject.ok, false);
+});
+
+test("readCachedCatalogMirrors extracts only safe allowed mirrors", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "casthub-catalog-cache-"));
+  const cachePath = path.join(dir, "catalog-cache.json");
+  const cache = {
+    etag: "etag-value",
+    fetchedAt: Date.now(),
+    payload: {
+      apps: [],
+      mirrors: [
+        "https://mirror.example/gh/",
+        "https://mirror2.example",
+        "https://mirror.example/gh",
+        "http://insecure.example",
+        "https://192.168.1.10/private",
+        "https://mirror.example/path?token=secret",
+        "https://user@mirror.example/private",
+      ],
+    },
+  };
+  try {
+    fs.writeFileSync(cachePath, JSON.stringify(cache), "utf8");
+    assert.deepEqual(readCachedCatalogMirrors(cachePath), ["https://mirror.example/gh", "https://mirror2.example"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("readCachedCatalogMirrors returns empty for missing, malformed, or oversized cache", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "casthub-catalog-cache-bad-"));
+  const missing = path.join(dir, "missing.json");
+  const malformed = path.join(dir, "malformed.json");
+  const oversized = path.join(dir, "oversized.json");
+  try {
+    fs.writeFileSync(malformed, "{not json", "utf8");
+    fs.writeFileSync(oversized, "x".repeat(512 * 1024 + 1), "utf8");
+    assert.deepEqual(readCachedCatalogMirrors(missing), []);
+    assert.deepEqual(readCachedCatalogMirrors(malformed), []);
+    assert.deepEqual(readCachedCatalogMirrors(oversized), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mergeUpdateMirrors keeps catalog mirrors before defaults and deduplicates", () => {
+  assert.deepEqual(
+    mergeUpdateMirrors(
+      ["https://mirror.example/gh/", "https://gh-proxy.com", "http://bad.example"],
+      ["https://gh-proxy.com", "https://ghproxy.net", "https://mirror.example/gh"],
+    ),
+    ["https://mirror.example/gh", "https://gh-proxy.com", "https://ghproxy.net"],
+  );
+  assert.deepEqual(mergeUpdateMirrors(["https://mirror.example/gh/"]), [
+    "https://mirror.example/gh",
+    ...DEFAULT_GITHUB_MIRRORS,
+  ]);
 });
 
 test("evaluateAuthenticodeSignature pins self-signed signatures and rejects invalid statuses", () => {

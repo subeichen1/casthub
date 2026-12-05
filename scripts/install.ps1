@@ -6,6 +6,9 @@
     支持通过参数修改安装目录、媒体目录以及跳过启动。
 .EXAMPLE
     $p = Join-Path $env:TEMP 'CastHub-install.ps1'; iwr -UseBasicParsing https://github.com/subeichen1/casthub/releases/latest/download/install.ps1 -OutFile $p; powershell -NoProfile -ExecutionPolicy Bypass -File $p
+.EXAMPLE
+    # 可选：通过可信的 GitHub 加速前缀下载；checksums.txt 始终只从 GitHub 官方地址获取
+    .\install.ps1 -Mirror 'https://gh-proxy.com'
 #>
 [CmdletBinding()]
 param(
@@ -13,6 +16,7 @@ param(
     [string]$MediaDir = '',
     [string]$SourceExe = '',
     [string]$Sha256 = '',
+    [string]$Mirror = '',
     [string]$SignerSubject = 'CN=CastHub Development*',
     [string[]]$SignerThumbprints = @(),
     [switch]$AllowUnsigned,
@@ -31,6 +35,43 @@ function Write-Step([string]$Message) {
 function Fail([string]$Message) {
     Write-Host "错误：$Message" -ForegroundColor Red
     exit 1
+}
+
+function Resolve-MirrorPrefix([string]$Raw) {
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return '' }
+    $trimmed = $Raw.Trim().TrimEnd('/')
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        Fail '镜像地址不能为空'
+    }
+    $uri = $null
+    if (-not [System.Uri]::TryCreate($trimmed, [System.UriKind]::Absolute, [ref]$uri)) {
+        Fail "镜像地址格式无效：$Raw"
+    }
+    if ($uri.Scheme -ne 'https') {
+        Fail "镜像地址必须使用 https：$Raw"
+    }
+    if (-not [string]::IsNullOrEmpty($uri.UserInfo)) {
+        Fail "镜像地址不得包含用户名或密码：$Raw"
+    }
+    if (-not [string]::IsNullOrEmpty($uri.Query)) {
+        Fail "镜像地址不得包含查询参数：$Raw"
+    }
+    if (-not [string]::IsNullOrEmpty($uri.Fragment)) {
+        Fail "镜像地址不得包含片段：$Raw"
+    }
+    $hostName = ($uri.Host -replace '^\[|\]$', '').TrimEnd('.').ToLowerInvariant()
+    if ($hostName -eq 'localhost' -or $hostName.EndsWith('.localhost') -or $hostName.EndsWith('.local') -or $hostName.EndsWith('.internal') -or $hostName.EndsWith('.lan')) {
+        Fail "镜像地址不得使用本机或内网主机：$Raw"
+    }
+    if ($hostName -match '^(127\.|10\.|192\.168\.|169\.254\.)' -or $hostName -match '^172\.(1[6-9]|2[0-9]|3[01])\.' -or $hostName -match '^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.') {
+        Fail "镜像地址不得使用回环或私网 IP：$Raw"
+    }
+    if ($hostName.Contains(':')) {
+        if ($hostName -eq '::1' -or $hostName -match '^(fc|fd|fe80)') {
+            Fail "镜像地址不得使用回环或私网 IPv6：$Raw"
+        }
+    }
+    return $trimmed
 }
 
 function Get-Sha256Hex([string]$Path) {
@@ -131,6 +172,7 @@ $exePath = Join-Path $InstallDir 'CastHub.exe'
 $configPath = Join-Path $InstallDir 'config.json'
 
 $expectedHash = $Sha256
+$downloadedFromMirror = $false
 if (-not [string]::IsNullOrWhiteSpace($SourceExe)) {
     Write-Step "使用本地安装包：$SourceExe"
     if (-not (Test-Path -LiteralPath $SourceExe -PathType Leaf)) {
@@ -145,14 +187,40 @@ if (-not [string]::IsNullOrWhiteSpace($SourceExe)) {
     Copy-Item -LiteralPath $SourceExe -Destination $exePath -Force
 } else {
     $downloadUrl = 'https://github.com/subeichen1/casthub/releases/latest/download/CastHub.exe'
+    $checksumUrl = 'https://github.com/subeichen1/casthub/releases/latest/download/checksums.txt'
+    $mirrorPrefix = Resolve-MirrorPrefix $Mirror
+    if (-not [string]::IsNullOrWhiteSpace($mirrorPrefix) -and [string]::IsNullOrWhiteSpace($expectedHash)) {
+        # 安全铁律：校验和只从 GitHub 官方地址获取，绝不从镜像读取。
+        Write-Step '从 GitHub 官方地址获取 checksums.txt ...'
+        try {
+            $checksums = (Invoke-WebRequest -Uri $checksumUrl -UseBasicParsing).Content
+            $expectedHash = Read-ChecksumForFile $checksums 'CastHub.exe'
+        } catch {
+            $expectedHash = ''
+        }
+        if ([string]::IsNullOrWhiteSpace($expectedHash) -and -not $AllowUnsigned) {
+            Fail '无法从 GitHub 官方地址获取 checksums.txt；出于安全原因不会从镜像读取校验和，请通过 -Sha256 指定官方校验值，或改用 -AllowUnsigned（不推荐）'
+        }
+    }
     Write-Step '下载最新版本 CastHub.exe ...'
-    try {
-        Invoke-WebRequest -Uri $downloadUrl -OutFile $exePath -UseBasicParsing
-    } catch {
-        Fail "下载失败：$($_.Exception.Message)"
+    if (-not [string]::IsNullOrWhiteSpace($mirrorPrefix)) {
+        $mirrorDownloadUrl = "$mirrorPrefix/$downloadUrl"
+        try {
+            Invoke-WebRequest -Uri $mirrorDownloadUrl -OutFile $exePath -UseBasicParsing
+            $downloadedFromMirror = $true
+            Write-Step "已从镜像下载：$mirrorPrefix"
+        } catch {
+            Write-Warning "镜像下载失败，回退 GitHub 原始地址：$($_.Exception.Message)"
+        }
+    }
+    if (-not $downloadedFromMirror) {
+        try {
+            Invoke-WebRequest -Uri $downloadUrl -OutFile $exePath -UseBasicParsing
+        } catch {
+            Fail "下载失败：$($_.Exception.Message)"
+        }
     }
     if ([string]::IsNullOrWhiteSpace($expectedHash)) {
-        $checksumUrl = 'https://github.com/subeichen1/casthub/releases/latest/download/checksums.txt'
         try {
             $checksums = (Invoke-WebRequest -Uri $checksumUrl -UseBasicParsing).Content
             $expectedHash = Read-ChecksumForFile $checksums 'CastHub.exe'
@@ -168,7 +236,8 @@ if ([string]::IsNullOrWhiteSpace($expectedHash)) {
     }
     Write-Warning '未校验安装包哈希（-AllowUnsigned）。'
 } else {
-    Assert-Checksum $exePath $expectedHash 'CastHub.exe'
+    $checksumLabel = if ($downloadedFromMirror) { '镜像下载的 CastHub.exe' } else { 'CastHub.exe' }
+    Assert-Checksum $exePath $expectedHash $checksumLabel
 }
 
 if ($RequireSignature) {

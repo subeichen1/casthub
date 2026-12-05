@@ -11,10 +11,12 @@ const {
   downloadFile,
   evaluateAuthenticodeSignature,
   fetchLatestReleaseFallback,
+  mergeUpdateMirrors,
   normalizeRepoSlug,
   normalizeSha256,
   normalizeThumbprint,
   normalizeThumbprintList,
+  readCachedCatalogMirrors,
   wildcardMatch,
   parseChecksums,
   pickUpdateAssets,
@@ -53,6 +55,16 @@ function resolveAppRoot() {
   }
   // 开发模式：server/ 目录（package.json 所在目录）
   return path.resolve(__dirname, "..");
+}
+
+/** 与服务端 resolveDataDir + TvDesktopService 缓存目录保持一致的 catalog-cache.json 路径。 */
+function resolveCatalogCachePath(appRoot) {
+  const dataDir = (process.env.DATA_DIR ?? "").trim();
+  if (dataDir) return path.join(path.resolve(dataDir, "data"), "cache", "tv-desktop", "catalog-cache.json");
+  const portableDir = (process.env.PORTABLE_EXECUTABLE_DIR ?? "").trim();
+  if (portableDir) return path.join(path.resolve(portableDir, "data"), "cache", "tv-desktop", "catalog-cache.json");
+  const configDir = (process.env.CASTHUB_CONFIG_DIR ?? "").trim() || appRoot;
+  return path.join(path.resolve(configDir), "data", "cache", "tv-desktop", "catalog-cache.json");
 }
 
 function resolveAutoStartPath() {
@@ -708,7 +720,7 @@ async function downloadAndVerifyWithNetwork(info, network, appRoot, tempDir, lab
   await downloadFile(info.exeUrl, exePath, {
     fetcher: network.fetch,
     githubMirror: network.config.githubMirror || "",
-    mirrors: DEFAULT_GITHUB_MIRRORS,
+    mirrors: mergeUpdateMirrors(readCachedCatalogMirrors(resolveCatalogCachePath(appRoot)), DEFAULT_GITHUB_MIRRORS),
     expectedSha256: expected,
     onProgress: (progress) => {
       sendUpdateProgress({

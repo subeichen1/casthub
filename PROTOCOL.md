@@ -108,7 +108,9 @@
 
 ## REST
 
-`GET /api/files?path=&limit=&offset=` 需要 `x-casthub-token` 或 `?token=`，返回 `{entries: [{name, path, isDir, size, mimeType}], total, offset, limit, hasMore}`；`limit` 默认 200、最大 500。符号链接条目不会出现在列表中。
+`GET /api/files?path=&limit=&offset=&q=` 需要 `x-casthub-token` 或 `?token=`，返回 `{entries: [{name, path, isDir, size, mimeType}], total, offset, limit, hasMore, truncated?}`；`limit` 默认 200、最大 500。符号链接条目不会出现在列表中。列表按“文件夹优先、同类自然数字排序”排列（`zh-CN`、`numeric: true`），不同子目录中的同名项再按相对路径稳定排序。
+
+`q` 可选，最长 128 字符；非空时按空白切分最多 8 个词项做大小写不敏感 AND 匹配（匹配候选为条目相对当前目录的 `/` 路径，含文件名与父目录名）。`q` 为空时保持原有非递归单层列表；`q` 非空时在当前目录树内执行有界递归搜索：最大深度 8、最多遍历 500 个目录、最多扫描 20000 项、最多返回 2000 条结果，仍跳过隐藏文件与符号链接。搜索模式响应额外包含 `truncated`（布尔值），任一上限导致提前停止时为 true。
 
 `GET /api/subtitle?path=&expires=&sig=`（也支持 HEAD）使用与 `/media` 相同的 HMAC 签名或控制台令牌；支持 `.srt`、`.vtt`、`.ass`、`.ssa`、`.smi`、`.sub`（扩展名大小写不敏感），服务端解码后统一转 UTF-8 srt，返回 `application/x-subrip; charset=utf-8`，`Content-Length` 为转换后字节数。不支持的扩展名返回 415，无法解析返回 422 `{error}`。
 

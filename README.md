@@ -65,6 +65,8 @@ $p = Join-Path $env:TEMP 'CastHub-install.ps1'; iwr -UseBasicParsing https://git
 
 安装完成后，把视频放入默认媒体目录，或在程序目录的 `config.json` 中修改 `mediaDir`。脚本源码见 [scripts/install.ps1](scripts/install.ps1)。
 
+需要加速下载时可加 `-Mirror "https://your-mirror.example.com"`（仅允许公网 HTTPS 前缀，禁止私网/回环）；`checksums.txt` 始终只从 GitHub 官方地址获取，镜像下载失败会自动回退 GitHub 原地址。
+
 ### 方式二：源码一键启动（Windows / macOS / Linux）
 
 需要预先安装 **Node.js 22+** 和 Git。将下面整段命令粘贴到终端：
@@ -111,6 +113,16 @@ curl -fsSL https://github.com/subeichen1/casthub/releases/latest/download/instal
 
 默认安装到 `~/.local/share/casthub`；把 `CASTHUB_NO_LAUNCH=1` 换成 `CASTHUB_DAEMON=1` 可在安装后后台启动，日志写入 `~/.local/share/casthub/casthub.log`。自定义路径时，在命令前加 `CASTHUB_DIR=/opt/casthub CASTHUB_MEDIA_DIR=/srv/videos`。
 
+### 方式六：Docker 部署（Linux / NAS 推荐）
+
+需要先安装 Docker 与 Docker Compose。克隆仓库后，在仓库根目录执行：
+
+```bash
+docker compose up -d --build
+```
+
+容器会把 `./media` 以只读方式挂载到 `/media`、`./data` 挂载到 `/data`；请把 `./media` 替换为自己的电影/剧集目录。镜像已预装 `ffmpeg` 与 `ffprobe`，默认通过 `http://<宿主机 IP>:9420` 访问控制台。`docker-compose.yml` 使用 `network_mode: host` 以便 SSDP 多播自动发现 DLNA 设备，适用于 Linux / NAS；Windows / macOS 的 Docker Desktop 下 SSDP 多播可能受限，可改用 `DLNA_SEED` 手动注入设备。
+
 ## 控制台界面
 
 控制台包含以下主要区域：
@@ -118,7 +130,7 @@ curl -fsSL https://github.com/subeichen1/casthub/releases/latest/download/instal
 - **设备**：输入电视显示的 `ws://<电视 IP>:9417` 和 8 位配对码，添加并查看设备在线状态；投屏期间卡片改为显示「投屏中」，若投屏中电视掉线则显示「投屏中设备离线」；配对记录保存在 `data/devices.json`，PC 重启后自动恢复并重连；电视端配对码也保存在本地，电视重启后无需重新配对。离线时可点卡片上的「重连」，或点「刷新设备」重新扫描并重连所有离线电视；若电视端提示配对码已变化，卡片会显示「配对码已失效」，点「重新配对」只需输入电视当前显示的新配对码，设备、播放历史和队列都会保留；
 - **播放历史**：列出文件名、更新时间与进度百分比，可继续播放、从头播放、删除单条或清空全部；
 - **电视助手**：一键安装 CastHub 官方电视接收端，也能安装 Aerial 极简桌面（可一键还原）与红果短剧 TV、TVBox 等普通电视应用（见下文）；
-- **媒体库**：浏览 `MEDIA_DIR` 下的视频文件，显示文件名、类型与大小；自动识别 S01E02、第 3 集、EP4、- 05 等常见命名并显示集数徽标，长文件名可切换「完整名称」换行查看；有播放历史的文件默认从上次位置继续，并提供「从头」入口；
+- **媒体库**：浏览 `MEDIA_DIR` 下的视频文件，显示文件名、类型与大小；自动识别 S01E02、第 3 集、EP4、- 05 等常见命名并显示集数徽标，长文件名可切换「完整名称」换行查看；有播放历史的文件默认从上次位置继续，并提供「从头」入口；支持在当前目录及子目录按文件名关键字搜索（空格分隔多个关键词，结果显示相对子目录路径，达到扫描上限时提示缩小范围）；
 - **播放控制**：显示当前播放状态、进度条、暂停/继续和停止按钮。
 
 ## 播放历史与断点续播

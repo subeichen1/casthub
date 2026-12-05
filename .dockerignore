@@ -1,0 +1,33 @@
+# Git / CI
+.git
+.github
+
+# 桌面端与安卓端产物（镜像不需要）
+tv-app
+server/desktop
+scripts
+server/scripts
+docs
+
+# 依赖与构建产物（在镜像内重新安装/构建）
+node_modules
+server/node_modules
+server/dist
+server/release
+
+# 运行时数据与媒体（通过 volume 挂载）
+server/data
+server/media
+
+# 日志、安装包、数据库与本地配置
+*.log
+*.exe
+*.apk
+*.db
+*.db-*
+console-token.txt
+config.json
+CHANGELOG.md
+
+# 其他
+.DS_Store

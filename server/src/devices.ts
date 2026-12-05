@@ -1,7 +1,8 @@
 // 设备管理与「中枢→电视」WS 客户端（断线指数退避重连，上限 30s）
-import { pbkdf2Sync, randomBytes } from "node:crypto";
+import { pbkdf2, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import WebSocket, { type RawData } from "ws";
 import type { DeviceView, TvState, TvStatusPayload } from "./types";
 
@@ -15,6 +16,8 @@ const MAX_ADDRESS_LENGTH = 2048;
 const MAX_DEVICE_NAME_LENGTH = 64;
 const MAX_DEVICE_STORE_BYTES = 512 * 1024;
 export const PROTOCOL_VERSION = 1;
+
+const pbkdf2Async = promisify(pbkdf2);
 
 /** 随 play 指令下发给电视端的音轨选择。 */
 export interface DevicePlayAudio {
@@ -332,17 +335,24 @@ export class DeviceManager {
   }
 
   /** 新协议：配对码只作为 PBKDF2 密钥，不在网络上传输。 */
-  private sendChallengeHello(device: Device, nonce: string): void {
-    if (!device.ws || device.ws.readyState !== WebSocket.OPEN) return;
+  private async sendChallengeHello(device: Device, nonce: string): Promise<void> {
+    const ws = device.ws;
+    const token = device.token;
+    if (!ws || ws.readyState !== WebSocket.OPEN || device.removed || device.authenticated) return;
     try {
-      const proof = pbkdf2Sync(
-        device.token,
-        nonce + ":" + this.clientId + ":" + PROTOCOL_VERSION,
-        100000,
-        32,
-        "sha1",
+      const proof = (
+        await pbkdf2Async(token, nonce + ":" + this.clientId + ":" + PROTOCOL_VERSION, 100000, 32, "sha1")
       ).toString("base64url");
-      device.ws.send(
+      if (
+        device.removed ||
+        device.authenticated ||
+        device.ws !== ws ||
+        ws.readyState !== WebSocket.OPEN ||
+        device.token !== token
+      ) {
+        return;
+      }
+      ws.send(
         JSON.stringify({ type: "hello", version: PROTOCOL_VERSION, clientId: this.clientId, challenge: nonce, proof }),
       );
     } catch (error) {
@@ -457,8 +467,9 @@ export class DeviceManager {
     if (msg.type === "challenge") {
       const nonce = typeof msg.nonce === "string" ? msg.nonce : "";
       if (!/^[A-Za-z0-9_-]{16,128}$/.test(nonce)) return;
+      if (device.authenticated) return;
       this.clearHelloTimer(device);
-      this.sendChallengeHello(device, nonce);
+      void this.sendChallengeHello(device, nonce);
       return;
     }
 

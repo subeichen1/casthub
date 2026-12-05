@@ -47,6 +47,12 @@ export interface FileRouteOptions {
 
 const MAX_SUBTITLE_BYTES = 5 * 1024 * 1024;
 const SUPPORTED_SUBTITLE_FORMATS: readonly SubtitleFormat[] = ["srt", "vtt", "ass", "ssa", "smi", "sub"];
+const MAX_SEARCH_QUERY_LENGTH = 128;
+const MAX_SEARCH_TERMS = 8;
+const MAX_SEARCH_DEPTH = 8;
+const MAX_SEARCH_VISITED_DIRS = 500;
+const MAX_SEARCH_SCANNED_ENTRIES = 20000;
+const MAX_SEARCH_RESULTS = 2000;
 
 export function mimeTypeOf(fileName: string): string {
   return MIME_TYPES[path.extname(fileName).toLowerCase()] ?? "application/octet-stream";
@@ -133,6 +139,75 @@ export async function resolveWithinReal(mediaRoot: string, relative: string): Pr
 function toEntry(root: string, fullPath: string, name: string, isDir: boolean, size: number): MediaFileEntry {
   const rel = path.relative(root, fullPath).split(path.sep).join("/");
   return { name, path: rel, isDir, size, mimeType: isDir ? "" : mimeTypeOf(name) };
+}
+
+interface SearchCollection {
+  entries: MediaFileEntry[];
+  fullPaths: Map<string, string>;
+  truncated: boolean;
+}
+
+/** 在 target 下按关键词做有界迭代搜索；只返回相对 mediaRoot 的条目路径。 */
+async function searchEntries(
+  root: string,
+  target: string,
+  rootDirents: Dirent[],
+  terms: string[],
+): Promise<SearchCollection> {
+  const entries: MediaFileEntry[] = [];
+  const fullPaths = new Map<string, string>();
+  const pending: Array<{ dir: string; depth: number }> = [];
+  let visitedDirs = 1;
+  let scannedEntries = 0;
+  let truncated = false;
+
+  const scan = (dir: string, depth: number, dirents: Dirent[]): boolean => {
+    for (const dirent of dirents) {
+      if (scannedEntries >= MAX_SEARCH_SCANNED_ENTRIES) {
+        truncated = true;
+        return true;
+      }
+      scannedEntries += 1;
+      if (dirent.name.startsWith(".") || dirent.isSymbolicLink()) continue;
+      const full = path.join(dir, dirent.name);
+      const relative = path.relative(target, full).split(path.sep).join("/").toLowerCase();
+      if (terms.every((term) => relative.includes(term))) {
+        const entry = toEntry(root, full, dirent.name, dirent.isDirectory(), 0);
+        entries.push(entry);
+        fullPaths.set(entry.path, full);
+        if (entries.length >= MAX_SEARCH_RESULTS) {
+          truncated = true;
+          return true;
+        }
+      }
+      if (dirent.isDirectory()) {
+        if (depth >= MAX_SEARCH_DEPTH) {
+          truncated = true;
+          continue;
+        }
+        pending.push({ dir: full, depth: depth + 1 });
+      }
+    }
+    return false;
+  };
+
+  if (scan(target, 0, rootDirents)) return { entries, fullPaths, truncated };
+  for (let index = 0; index < pending.length; index += 1) {
+    if (visitedDirs >= MAX_SEARCH_VISITED_DIRS) {
+      truncated = true;
+      break;
+    }
+    const current = pending[index];
+    visitedDirs += 1;
+    let childDirents: Dirent[] = [];
+    try {
+      childDirents = await fsp.readdir(current.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    if (scan(current.dir, current.depth, childDirents)) break;
+  }
+  return { entries, fullPaths, truncated };
 }
 
 function headerToken(request: FastifyRequest): string {
@@ -248,8 +323,10 @@ export async function registerFileRoutes(
     if (!consoleAuthorized(request, options)) {
       return reply.code(401).send({ error: "unauthorized" });
     }
-    const query = request.query as { path?: string; limit?: string; offset?: string };
+    const query = request.query as { path?: string; limit?: string; offset?: string; q?: string };
     const raw = typeof query.path === "string" ? query.path : "";
+    const searchQuery = typeof query.q === "string" ? query.q.trim().slice(0, MAX_SEARCH_QUERY_LENGTH) : "";
+    const searchTerms = searchQuery.toLowerCase().split(/\s+/).filter(Boolean).slice(0, MAX_SEARCH_TERMS);
     const limit = Math.min(500, Math.max(1, Number.parseInt(query.limit ?? "200", 10) || 200));
     const offset = Math.max(0, Number.parseInt(query.offset ?? "0", 10) || 0);
 
@@ -272,15 +349,27 @@ export async function registerFileRoutes(
     } catch {
       return reply.code(404).send({ error: "not found" });
     }
-    const entries: MediaFileEntry[] = [];
-    for (const dirent of dirents) {
-      if (dirent.name.startsWith(".") || dirent.isSymbolicLink()) continue;
-      const full = path.join(target, dirent.name);
-      entries.push(toEntry(rootReal, full, dirent.name, dirent.isDirectory(), 0));
+    const searchMode = searchQuery.length > 0;
+    let entries: MediaFileEntry[] = [];
+    const fullPathByEntryPath = new Map<string, string>();
+    let truncated = false;
+    if (!searchMode) {
+      for (const dirent of dirents) {
+        if (dirent.name.startsWith(".") || dirent.isSymbolicLink()) continue;
+        const full = path.join(target, dirent.name);
+        entries.push(toEntry(rootReal, full, dirent.name, dirent.isDirectory(), 0));
+      }
+    } else {
+      const found = await searchEntries(rootReal, target, dirents, searchTerms);
+      entries = found.entries;
+      truncated = found.truncated;
+      for (const [entryPath, fullPath] of found.fullPaths) fullPathByEntryPath.set(entryPath, fullPath);
     }
     entries.sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-      return a.name.localeCompare(b.name, "zh-CN", { numeric: true });
+      const byName = a.name.localeCompare(b.name, "zh-CN", { numeric: true });
+      if (byName !== 0) return byName;
+      return a.path.localeCompare(b.path, "zh-CN", { numeric: true });
     });
     const page = entries.slice(offset, offset + limit);
     // 只对当前页的文件取 stat，避免大目录下逐项系统调用。
@@ -289,7 +378,8 @@ export async function registerFileRoutes(
         .filter((entry) => !entry.isDir)
         .map(async (entry) => {
           try {
-            const itemStat = await fsp.stat(path.join(target, entry.name));
+            const fullPath = fullPathByEntryPath.get(entry.path) ?? path.join(target, entry.name);
+            const itemStat = await fsp.stat(fullPath);
             entry.size = itemStat.isFile() ? itemStat.size : 0;
           } catch {
             entry.size = 0;
@@ -302,6 +392,7 @@ export async function registerFileRoutes(
       offset,
       limit,
       hasMore: offset + page.length < entries.length,
+      ...(searchMode ? { truncated } : {}),
     });
   });
 
