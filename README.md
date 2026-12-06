@@ -19,7 +19,7 @@ CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控
 
 ![CastHub 浏览器控制台](docs/console-playing.png)
 
-> 当前版本：**v0.4.1**。主线投屏链路已通过自动化端到端测试；DLNA 是兼容性降级路径，具体限制见 [DLNA 兼容模式](#dlna-兼容模式降级)。
+> 当前版本：**v0.4.2**。主线投屏链路已通过自动化端到端测试；DLNA 是兼容性降级路径，具体限制见 [DLNA 兼容模式](#dlna-兼容模式降级)。
 
 ## 核心特性
 
@@ -211,7 +211,8 @@ casthub/
 │   ├── src/tv-apps.ts       # TV 应用目录（官方 CastHub TV + 第三方应用）、变体匹配与设备属性解析
 │   ├── src/tv-install-policy.ts # 电视品牌安装策略与提示文案（纯判断）
 │   ├── src/tv-desktop.ts    # APK 下载、ADB 探测与安装
-│   ├── src/tv-release-resolver.ts # GitHub Releases / 静态目录 / ETag 缓存解析
+│   ├── src/tv-release-resolver.ts # GitHub Releases / 静态目录 / ETag 缓存解析、重定向发前拦截
+│   ├── src/tv-catalog-schema.ts # 外部目录校验与合并（内置保护、launcher 拒绝、字段清洗）
 │   ├── src/tcl-multiscreen.ts # TCL / 雷鸟多屏互动 APK 推送（TCP 6553）
 │   ├── src/tv-apps-meta.json # TV 应用元数据（后端与目录构建脚本共用）
 │   ├── src/network-config.ts # 网络设置读取、校验与持久化
@@ -219,7 +220,7 @@ casthub/
 │   ├── src/log.ts           # 按大小轮转的日志流
 │   ├── public/              # 控制台网页（原生 HTML/JS，无构建）
 │   ├── data/                # 播放历史数据库（运行时生成，已 gitignore）
-│   └── scripts/             # fake-tv / fake-dlna / e2e-* / test-* / perf-smoke / build-tv-catalog
+│   └── scripts/             # fake-tv / fake-dlna / e2e-* / test-* / perf-smoke / build-tv-catalog（含 e2e-tv-custom-catalog、test-tv-catalog-schema）
 ├── tv-app/                  # Android TV App（Kotlin + Media3）
 │   └── app/src/main/java/io/casthub/tv/
 │       ├── MainActivity.kt  # 配对屏：本机 WS 地址 + 8 位配对码
@@ -535,6 +536,23 @@ TVBoxOSC 的发布页对每个上游分支提供多个 APK，CastHub 取其中�
 3. **直连 GitHub API 兜底**：静态目录不可用或目标应用缺失时自动回退至 `api.github.com`，同样启用 10 分钟磁盘缓存与 ETag `304`（不扣除限流配额）；遇到 `403/429` 限流时优先降级返回旧缓存，无缓存时提示重置时间。
 4. **应用级兜底**：Aerial 默认变体保留官方固定直链兜底。
 
+### 自定义外部目录（`apps.<id>.meta`）
+
+`network.catalogUrl` / `CASTHUB_CATALOG_URL` 指向的静态目录可以是任何自建的 `tv-catalog.json`。在保持 `schemaVersion: 1` 与 4 个内置应用（`casthub` / `aerial` / `hongguo` / `tvbox`）不变的前提下，目录可通过 `apps.<id>.meta` 动态注册第三方应用：中枢会把外部条目校验后与内置定义合并，电视助手面板的应用下拉会多出这些条目并标注「（自定义目录）」，安装 / 卸载走与内置应用完全相同的 ADB 链路。
+
+外部目录的信任边界（`server/src/tv-catalog-schema.ts`）：
+
+* **内置应用不可覆盖**：目录里出现 `casthub` / `aerial` / `hongguo` / `tvbox` 键时整条忽略并记录告警，内置元数据保持官方定义。
+* **禁止接管桌面**：外部应用只能声明 `installKind: "app"`，任何 `launcher` 申请一律拒绝。
+* **字段强清洗**：应用 ID（`^[a-z0-9][a-z0-9_-]{0,31}$`）、包名、`homepage`（仅 `https://`、无凭据）与资产名逐项校验，非法项被剥离或整条拒绝。
+* **有界规模**：最多 64 个外部应用、单应用最多 16 个变体、ABI 仅限 `armeabi-v7a` / `arm64-v8a` / `x86` / `x86_64`。
+* **不盲猜安装包**：非 GitHub 来源的目录资产在未声明 `assetName` 时，只有目录里恰好存在一个 `.apk` 才会被采用。
+* **校验和红线不变**：目录未提供合法 SHA-256 时仍会拦截，必须在面板显式确认「来源可信」后才允许安装。
+* **重定向发前拦截**：目录与发布拉取使用受控 `redirect: "manual"`（最多 5 跳），每跳发出前校验 HTTPS 与私网 / 回环规则，跨域名自动剥离 `Authorization` 令牌，非法跳转一个网络包都不会发出。
+* **未知应用显式报错**：显式传入不存在的非空 `appId` 会返回 `未知应用: <id>`，不再静默回落到 Aerial；不传 `appId` 时仍默认 Aerial，保持向后兼容。
+
+目录格式与 `desktopInfo` 的 `apps[].source`、`catalog` 字段定义见 [PROTOCOL.md](PROTOCOL.md)。
+
 ### 版本与校验
 
 面板显示版本号、体积与 SHA-256；上游 Release 提供 `digest` 或 `SHA256SUMS.txt` / `checksums.txt` 时，下载后会强制校验 SHA-256，校验失败即中止且不会安装。CastHub TV 的资产名固定为 `CastHub-TV.apk`；Aerial 的资产名固定为 `aerial-standard.apk`；红果按变体匹配 `hongguo-tv-<版本>.apk`、`hongguo-tv-mpv-<版本>.apk`、`hongguo-tv-android5-<版本>.apk`；TVBox 按变体匹配 `TVBox_q215613905_<构建时间>-java.apk`、`-java32`、`-java64`、`-python`、`-python32`、`-python64`。Aerial 在静态目录与 GitHub API 均不可达时会回退官方固定直链（此时无校验和，面板会标注「官网镜像」）；CastHub TV、红果与 TVBox 查询失败时面板直接报错、不下载。
@@ -634,8 +652,9 @@ npm run e2e-tv-desktop # 电视助手：fake adb 覆盖 Aerial 安装/未授权/
 npm run e2e-tv-release # TV release 解析：Tag 过滤 / 自动匹配 / 大小上限
 npm run e2e-tv-catalog # 静态目录构建：digest / checksums / 旧数据保留
 npm run e2e-tv-network # 网络设置 / 代理 / 镜像回退 / SHA-256 / Range 续传 / 并发合并
+npm run e2e-tv-custom-catalog # 自定义外部目录：schema 合并、内置保护、未知 appId、无 SHA-256 拦截、重定向发前 SSRF 拦截
 npm run e2e-security # 安全边界与历史存储恢复
-npm run test:unit   # 核心模块单元测试（track-planner / cast-coordinator）
+npm run test:unit   # 核心模块单元测试（track-planner / cast-coordinator / tv-catalog-schema）
 npm run test:updater # 桌面自动更新器单元测试
 ```
 
@@ -654,7 +673,7 @@ curl -H "x-casthub-token: $TOKEN" http://127.0.0.1:9420/api/files
 curl -H "x-casthub-token: $TOKEN" -r 0-1023 http://127.0.0.1:9420/media/test.mp4
 ```
 
-CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执行 `npm ci`、类型检查、lint、构建、生产与开发依赖审计（`npm audit --audit-level=high`）、单元测试（`test:unit` / `test:updater`）和十六套 e2e（`npm run e2e:all`：App 投屏、设备配对持久化、DLNA、播放历史、字幕、内嵌字幕、字幕轨选择、音轨选择、播放队列、TV App 队列、投屏超时、电视助手、TV release、TV catalog、TV network、安全），并构建 Android debug APK 与执行 `lintRelease`；发布由 `.github/workflows/release.yml` 使用签名材料产出带 `checksums.txt` 的 Release。
+CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执行 `npm ci`、类型检查、lint、构建、生产与开发依赖审计（`npm audit --audit-level=high`）、单元测试（`test:unit`（53 项）/ `test:updater`）和十七套 e2e（`npm run e2e:all`：App 投屏、设备配对持久化、DLNA、播放历史、字幕、内嵌字幕、字幕轨选择、音轨选择、播放队列、TV App 队列、投屏超时、电视助手、TV release、TV catalog、TV network、自定义目录、安全），并构建 Android debug APK 与执行 `lintRelease`；发布由 `.github/workflows/release.yml` 使用签名材料产出带 `checksums.txt` 的 Release。
 
 ## 常见问题
 

@@ -4,6 +4,24 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-06
+
+### 新增与改进
+
+- 电视助手目录支持外部自定义目录扩展（向后兼容保持 `schemaVersion: 1`）：在保留全部 4 个内置应用（`CastHub TV` / `Aerial` / `红果` / `TVBox`）的同时，外部目录源可通过 `apps.<id>.meta` 动态注册第三方应用并支持一键 ADB 安装与卸载。
+- 新增 `server/src/tv-catalog-schema.ts` 纯函数校验与合并引擎，强化外部目录信任边界：禁止覆盖内置应用定义、禁止外部应用申请 `launcher`（接管桌面）权限、强制清洗非法 ID / 包名 / 危险 `homepage` 链接、限制最多 64 个外部应用与单应用 16 个变体，非 GitHub 单 APK 资产仅在唯一匹配时生效不盲猜，无 SHA-256 仍须显式确认方允许安装。
+- 电视助手面板新增目录来源只读标识（默认内置目录 / 自定义目录主机与外部应用计数 / 告警数）及第三方应用标签。
+
+### 安全与修复
+
+- 加固目录与发布拉取的重定向防线：`tv-release-resolver.ts` 改为受控 `redirect: "manual"`（最多 5 跳），在每跳发出前校验 HTTPS 与私网/回环 SSRF 规则、跨域名自动剥离 `Authorization` 令牌并释放重定向响应体。
+- 修复 `tv-desktop.ts` 传入未知非空 `appId` 时静默回落至 Aerial 的隐患，改为显式报错 `未知应用: <id>`（空 `appId` 保持默认兼容）。
+
+### 文档与仓库
+
+- 新增 17 项目录 Schema 单元测试（`npm run test:unit` 增至 53 项）与 `npm run e2e-tv-custom-catalog` 端到端测试（`e2e:all` 增至 17 套）。
+- 同步更新 `README.md` 与 `PROTOCOL.md` 中的自定义目录 Schema、安全约束、模块结构与测试说明。
+
 ## [0.4.1] - 2026-12-06
 
 ### 修复
@@ -185,7 +203,8 @@
 - DLNA 设备发现与控制、`config.json` 配置、Electron 便携版。
 - 仓库清理与安全审查、MIT LICENSE、GitHub Actions CI 与发布流程。
 
-[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/subeichen1/casthub/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/subeichen1/casthub/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/subeichen1/casthub/compare/v0.3.7...v0.4.0
 [0.3.7]: https://github.com/subeichen1/casthub/compare/v0.3.6...v0.3.7

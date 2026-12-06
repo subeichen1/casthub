@@ -34,7 +34,7 @@ jobs:
         run: cd server && npm run test:updater
       - name: Unit tests
         run: cd server && npm run test:unit
-      - name: End-to-end tests (16 suites)
+      - name: End-to-end tests (17 suites)
         run: cd server && npm run e2e:all
       - name: SBOM (CycloneDX)
         run: cd server && npm sbom --sbom-format=cyclonedx > sbom.json
