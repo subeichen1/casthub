@@ -1,5 +1,6 @@
 package io.casthub.tv
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** 协议常量与消息构造/解析（与 PROTOCOL.md 一一对应）。 */
@@ -17,23 +18,53 @@ object Protocol {
     const val TYPE_STATUS = "status"
     const val TYPE_ERROR = "error"
 
+    /** 播放序号：中枢下发 play 时携带，status 原样回带，用于丢弃过期的结束事件。 */
+    const val KEY_PLAY_SEQ = "playSeq"
+    const val KEY_END_REASON = "endReason"
+    const val KEY_APP_VERSION = "appVersion"
+    const val KEY_CAPABILITIES = "capabilities"
+
+    /** 结束原因：natural 自然播完、manual 用户主动停止、error 播放失败。 */
+    const val END_REASON_NATURAL = "natural"
+    const val END_REASON_MANUAL = "manual"
+    const val END_REASON_ERROR = "error"
+
+    /** 能力标识：随 helloAck 上报，供中枢判断是否支持精确结束事件。 */
+    const val CAPABILITY_PLAY_SEQ = "playSeq"
+    const val CAPABILITY_END_REASON = "endReason"
+
     fun challenge(nonce: String): String = JSONObject().apply {
         put("type", TYPE_CHALLENGE)
         put("nonce", nonce)
     }.toString()
 
-    fun helloAck(deviceName: String): String = JSONObject().apply {
+    fun helloAck(
+        deviceName: String,
+        appVersion: String? = null,
+        capabilities: List<String>? = null
+    ): String = JSONObject().apply {
         put("type", TYPE_HELLO_ACK)
         put("version", PROTOCOL_VERSION)
         put("ok", true)
         put("deviceName", deviceName)
+        if (!appVersion.isNullOrBlank()) put(KEY_APP_VERSION, appVersion)
+        if (!capabilities.isNullOrEmpty()) put(KEY_CAPABILITIES, JSONArray(capabilities))
     }.toString()
 
-    fun status(state: String, positionMs: Long, durationMs: Long): String = JSONObject().apply {
+    fun status(
+        state: String,
+        positionMs: Long,
+        durationMs: Long,
+        playSeq: Long? = null,
+        endReason: String? = null
+    ): String = JSONObject().apply {
         put("type", TYPE_STATUS)
         put("state", state)
         put("positionMs", positionMs)
         put("durationMs", durationMs)
+        // 旧版中枢不带 playSeq，此时必须完全省略该字段，保持协议逐字节兼容。
+        if (playSeq != null && playSeq > 0L) put(KEY_PLAY_SEQ, playSeq)
+        if (endReason != null) put(KEY_END_REASON, endReason)
     }.toString()
 
     fun error(code: String, message: String): String = JSONObject().apply {

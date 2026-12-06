@@ -1,6 +1,7 @@
 package io.casthub.tv
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -104,6 +105,31 @@ class TvWsServer(
     fun attachController(playerController: PlayerController?) {
         controller = playerController
     }
+
+    /** 仅解绑自身注册的播放器：旧页面销毁时不能把新页面的 controller 一并清空。 */
+    fun detachController(playerController: PlayerController) {
+        if (controller === playerController) controller = null
+    }
+
+    /** 读取应用版本号用于 helloAck 上报；API 33+ 用新重载，低版本回退旧重载，失败返回 null。 */
+    private fun resolveAppVersion(): String? = try {
+        val versionName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager
+                .getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0L))
+                .versionName
+        } else {
+            legacyVersionName()
+        }
+        versionName?.trim()?.takeIf { it.isNotEmpty() }
+    } catch (error: Exception) {
+        Log.w(TAG, "读取应用版本号失败: ${error.message}")
+        null
+    }
+
+    /** Android 12 及以下没有 PackageInfoFlags 重载，只能调用已废弃的旧接口。 */
+    @Suppress("DEPRECATION")
+    private fun legacyVersionName(): String? =
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName
 
     fun sendStatus(json: String) {
         // 仅向已完成 hello 认证的连接发送播放状态，避免未配对连接窥探媒体信息。
@@ -227,7 +253,14 @@ class TvWsServer(
                 authFailures.remove(key)
                 authState[conn] = true
                 Log.i(TAG, "配对成功 clientId=$clientId")
-                sendSafe(conn, Protocol.helloAck("${Build.MANUFACTURER} ${Build.MODEL}"))
+                sendSafe(
+                    conn,
+                    Protocol.helloAck(
+                        "${Build.MANUFACTURER} ${Build.MODEL}",
+                        resolveAppVersion(),
+                        listOf(Protocol.CAPABILITY_PLAY_SEQ, Protocol.CAPABILITY_END_REASON)
+                    )
+                )
                 return
             }
 
@@ -315,6 +348,12 @@ class TvWsServer(
                             }
                         }
                     }
+                    // playSeq 是可选字段：旧版中枢不下发时保持 0，状态上报也会省略该字段。
+                    val playSeq = if (json.has(Protocol.KEY_PLAY_SEQ) && !json.isNull(Protocol.KEY_PLAY_SEQ)) {
+                        json.optLong(Protocol.KEY_PLAY_SEQ, 0L).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
                     mainHandler.post {
                         PlayerActivity.launch(
                             context,
@@ -322,7 +361,8 @@ class TvWsServer(
                             command.title,
                             command.mimeType,
                             command.subtitle,
-                            command.audio
+                            command.audio,
+                            playSeq
                         )
                     }
                 }

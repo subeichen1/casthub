@@ -37,6 +37,7 @@
             android:name=".PlayerActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false"
+            android:launchMode="singleTop"
             android:screenOrientation="landscape" />
     </application>
 

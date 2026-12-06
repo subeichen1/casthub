@@ -32,6 +32,7 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
         private const val EXTRA_URL = "extra_url"
         private const val EXTRA_TITLE = "extra_title"
         private const val EXTRA_MIME = "extra_mime"
+        private const val EXTRA_PLAY_SEQ = "extra_play_seq"
         private const val EXTRA_SUBTITLE_SOURCE = "extra_subtitle_source"
         private const val EXTRA_SUBTITLE_URL = "extra_subtitle_url"
         private const val EXTRA_SUBTITLE_MIME = "extra_subtitle_mime"
@@ -47,19 +48,24 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
         private const val EXTRA_AUDIO_CODEC = "extra_audio_codec"
         private const val EXTERNAL_SUBTITLE_ID = "casthub-external-subtitle"
 
+        /** 自然播完后保留画面 3.5s：既避免黑屏闪退，也给中枢留出下发下一集的时间窗。 */
+        private const val ENDED_FINISH_DELAY_MS = 3500L
+
         fun launch(
             context: Context,
             url: String,
             title: String,
             mimeType: String,
             subtitle: PlaySubtitle? = null,
-            audio: PlayAudio? = null
+            audio: PlayAudio? = null,
+            playSeq: Long = 0L
         ) {
             val intent = Intent(context, PlayerActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 putExtra(EXTRA_URL, url)
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_MIME, mimeType)
+                if (playSeq > 0L) putExtra(EXTRA_PLAY_SEQ, playSeq)
                 if (subtitle != null) {
                     putExtra(EXTRA_SUBTITLE_SOURCE, subtitle.source)
                     putExtra(EXTRA_SUBTITLE_URL, subtitle.url)
@@ -89,6 +95,22 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
     private var embeddedSubtitleApplied = false
     private var externalSubtitleApplied = false
     private var audioTrackApplied = false
+
+    /** 当前播放序号：来自 play 指令，0 表示旧版中枢未下发，此时 status 省略该字段。 */
+    private var currentPlaySeq: Long = 0L
+
+    /** 用户/服务端主动停止：stop() 已上报 manual，后续回调不得再补发状态。 */
+    private var isStoppingManually: Boolean = false
+
+    /** 正在换片：STATE_IDLE/ENDED 是上一集被替换的副产物，不是真正的结束。 */
+    private var isReplacingMedia: Boolean = false
+
+    /** 终止态（natural/manual/error）已上报，用于杜绝重复 idle。 */
+    private var terminalStateReported: Boolean = false
+
+    /** 自然播完后的延迟退出任务，收到下一集 play 时会被取消。 */
+    private val endedFinishRunnable = Runnable { finish() }
+
     private val uiHandler = Handler(Looper.getMainLooper())
     private val statusTicker = object : Runnable {
         override fun run() {
@@ -127,17 +149,39 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
-                    Player.STATE_BUFFERING -> pushStatus("buffering")
-                    Player.STATE_READY -> pushStatus(if (player.isPlaying) "playing" else "paused")
+                    Player.STATE_BUFFERING -> {
+                        if (isStoppingManually) return
+                        isReplacingMedia = false
+                        terminalStateReported = false
+                        uiHandler.removeCallbacks(endedFinishRunnable)
+                        pushStatus("buffering")
+                    }
+                    Player.STATE_READY -> {
+                        if (isStoppingManually) return
+                        isReplacingMedia = false
+                        if (player.isPlaying) {
+                            terminalStateReported = false
+                            uiHandler.removeCallbacks(endedFinishRunnable)
+                        }
+                        pushStatus(if (player.isPlaying) "playing" else "paused")
+                    }
                     Player.STATE_ENDED -> {
-                        pushStatus("idle")
-                        finish()
+                        // 换片导致的 IDLE/ENDED、以及已经上报过终止态的情况，都不能再发第二条 idle。
+                        if (isStoppingManually || isReplacingMedia || terminalStateReported) return
+                        terminalStateReported = true
+                        pushStatus("idle", Protocol.END_REASON_NATURAL)
+                        // 不立刻 finish()：留在画面上等中枢下发下一集，超时才退出。
+                        uiHandler.removeCallbacks(endedFinishRunnable)
+                        uiHandler.postDelayed(endedFinishRunnable, ENDED_FINISH_DELAY_MS)
                     }
                     Player.STATE_IDLE -> Unit
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                // stop() 或 STATE_ENDED 之后播放器还会回调一次 isPlaying=false，
+                // 这里直接返回，避免覆盖掉刚发出的带 endReason 的 idle。
+                if (isStoppingManually || isReplacingMedia || terminalStateReported) return
                 pushStatus(
                     when {
                         isPlaying -> "playing"
@@ -150,7 +194,12 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.e(TAG, "播放失败: ${error.errorCodeName} ${error.message}", error)
-                pushStatus("error")
+                uiHandler.removeCallbacks(endedFinishRunnable)
+                if (!isStoppingManually && !terminalStateReported) {
+                    isReplacingMedia = false
+                    terminalStateReported = true
+                    pushStatus("error", Protocol.END_REASON_ERROR)
+                }
                 finish()
             }
 
@@ -189,6 +238,12 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
 
     private fun loadMedia(intent: Intent) {
         val url = intent.getStringExtra(EXTRA_URL) ?: return
+        // 上一集播完后的自动退出倒计时必须先取消，否则新片刚起播就被 finish() 打断。
+        uiHandler.removeCallbacks(endedFinishRunnable)
+        isReplacingMedia = true
+        isStoppingManually = false
+        terminalStateReported = false
+        currentPlaySeq = intent.getLongExtra(EXTRA_PLAY_SEQ, 0L).coerceAtLeast(0L)
         val mimeType = intent.getStringExtra(EXTRA_MIME) ?: ""
         val subtitle = readSubtitle(intent)
         val audio = readAudio(intent)
@@ -462,10 +517,18 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
         else -> emptySet()
     }
 
-    private fun pushStatus(state: String) {
+    private fun pushStatus(state: String, endReason: String? = null) {
         val duration = if (player.duration > 0) player.duration else 0L
         val position = player.currentPosition.coerceAtLeast(0L)
-        TvWsServer.instance?.sendStatus(Protocol.status(state, position, duration))
+        TvWsServer.instance?.sendStatus(
+            Protocol.status(
+                state,
+                position,
+                duration,
+                playSeq = currentPlaySeq.takeIf { it > 0L },
+                endReason = endReason
+            )
+        )
     }
 
     override fun pause() {
@@ -477,7 +540,14 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
     }
 
     override fun stop() {
-        pushStatus("idle")
+        // 服务端 control:stop 与遥控器返回键共用此入口，重复触发不能重复上报。
+        if (isStoppingManually) return
+        isStoppingManually = true
+        isReplacingMedia = false
+        terminalStateReported = true
+        uiHandler.removeCallbacks(endedFinishRunnable)
+        // 即使处于自然播完后的 3.5s 过渡窗内，也要立刻发出 manual 让中枢取消切集。
+        pushStatus("idle", Protocol.END_REASON_MANUAL)
         player.stop()
         finish()
     }
@@ -494,7 +564,12 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
             else -> "idle"
         }
         val duration = if (player.duration > 0) player.duration else 0L
-        return Protocol.status(state, player.currentPosition.coerceAtLeast(0L), duration)
+        return Protocol.status(
+            state,
+            player.currentPosition.coerceAtLeast(0L),
+            duration,
+            playSeq = currentPlaySeq.takeIf { it > 0L }
+        )
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -563,7 +638,9 @@ class PlayerActivity : AppCompatActivity(), TvWsServer.PlayerController {
     }
 
     override fun onDestroy() {
-        TvWsServer.instance?.attachController(null)
+        uiHandler.removeCallbacks(endedFinishRunnable)
+        // 只解绑自己：单实例复用下新页面可能已经注册了新的 controller。
+        TvWsServer.instance?.detachController(this)
         uiHandler.removeCallbacks(statusTicker)
         player.release()
         abandonAudioFocus()
