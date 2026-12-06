@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-06
+
+### 修复
+
+- 修复 `server/scripts/test-cast-coordinator.mjs` 在 Windows CI 上 `pendingSeeks` 用例失败导致 `v0.4.0` 发布中断的问题：测试播种历史记录改用 `fs.realpathSync.native`，与生产侧 `resolveWithinReal` 的 `fs.promises.realpath`（Win32 语义，会规范化盘符与目录名大小写）保持一致，避免 `C:\WINDOWS\Temp`、`RUNNER~1` 一类路径下历史记录 key 不一致而查不到续播点。
+
 ## [0.4.0] - 2026-12-06
 
 ### 新增与改进
@@ -179,7 +185,8 @@
 - DLNA 设备发现与控制、`config.json` 配置、Electron 便携版。
 - 仓库清理与安全审查、MIT LICENSE、GitHub Actions CI 与发布流程。
 
-[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/subeichen1/casthub/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/subeichen1/casthub/compare/v0.3.7...v0.4.0
 [0.3.7]: https://github.com/subeichen1/casthub/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/subeichen1/casthub/compare/v0.3.5...v0.3.6
