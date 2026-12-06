@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
+### 新增与改进
+
+- 播放队列与自动连播扩展至 `CastHub TV` App，不再仅限 DLNA：放开服务端队列路由与 Web 控制台队列交互，旧版电视端自动回退到 95% 进度判定并提示建议升级。
+- 扩展电视端通信协议并保持 `PROTOCOL_VERSION = 1` 向后兼容：`helloAck` 新增可选 `appVersion` 与 `capabilities`，`play` 与 `status` 新增可选 `playSeq`，`status` 新增可选 `endReason`（`natural` / `manual` / `error`），精准区分自然播完与手动停止/遥控返回，避免过期事件与片尾返回误跳集。
+- `CastHub TV` 的 `PlayerActivity` 新增 `singleTop` 复用、按引用安全卸载 controller 与自然播完后 3.5 秒保活过渡窗口，实现队列无缝切集不闪退回配对屏。
+- 服务端新增 `QUEUE_AUTO_NEXT_DELAY_MS` 环境变量控制队列自动连播延迟（默认 1500ms，未设置时继续兼容回退读取 `DLNA_AUTO_NEXT_DELAY_MS`）。
+- `scripts/install.sh` 在编译构建完成后执行 `npm prune --omit=dev`，裁剪运行期不必要的开发依赖。
+- 将 `server/src/console-ws.ts`（1594 行 → 611 行）拆分为单向无环的 `console-errors.ts`、`track-planner.ts`、`cast-coordinator.ts` 与薄路由层，导出接口与行为保持不变。
+
+### 文档与仓库
+
+- 新增 `npm run test:unit`（36 项核心模块单测）与 `npm run e2e-app-queue`（TV App 队列与竞态端到端测试），`e2e:all` 扩展至 16 套并同步补齐 CI / Release 门禁。
+- 同步更新 `README.md` 与 `PROTOCOL.md` 中的队列说明、模块结构与测试文档，补充 `v0.4.0` 新增的可选协议字段说明。
+
 ## [0.3.7] - 2026-12-06
 
 ### 新增与改进
@@ -163,7 +179,8 @@
 - DLNA 设备发现与控制、`config.json` 配置、Electron 便携版。
 - 仓库清理与安全审查、MIT LICENSE、GitHub Actions CI 与发布流程。
 
-[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.3.7...HEAD
+[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/subeichen1/casthub/compare/v0.3.7...v0.4.0
 [0.3.7]: https://github.com/subeichen1/casthub/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/subeichen1/casthub/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/subeichen1/casthub/compare/v0.3.4...v0.3.5

@@ -10,12 +10,12 @@
 |---|---|---|
 | 电视→中枢 | challenge | {nonce}（电视端建连后立即发送；16 字节 SecureRandom，Base64 URL 安全编码且无填充） |
 | 中枢→电视 | hello | {version: 1, clientId, challenge, proof}（challenge 握手；proof = base64url(PBKDF2-HMAC-SHA1(配对码, nonce + ":" + clientId + ":" + version, 100000 次, 256 bit))；旧版兼容 {token, clientId, version: 1}，仅在连接后 1000ms 未收到 challenge 时使用；proof/token 错误则电视以 close code 4001 断开） |
-| 电视→中枢 | helloAck | {ok, deviceName, version: 1} |
-| 中枢→电视 | play | {url, title, mimeType, subtitle?, audio?}（subtitle 为 {source: "off"\|"external"\|"embedded", url?, mimeType?, language?, title?, codec?, streamIndex?}；source=external 时 url 必须为 http/https 且 mimeType 必填；source=embedded 时 streamIndex 为 ffprobe 流索引，电视端优先按标题/语言/编码匹配媒体轨道。audio 为 {source: "embedded", streamIndex, audioIndex, language?, title?, codec?}，streamIndex 为 ffprobe 流索引，audioIndex 为音频流顺序（0 开始），电视端用 ExoPlayer 音轨 TrackSelectionOverride 选中该轨） |
+| 电视→中枢 | helloAck | {ok, deviceName, version: 1, appVersion?, capabilities?}（`appVersion` 为电视端版本号字符串，最长 64 字符，可省略；`capabilities` 为能力标识字符串数组，如 `["playSeq", "endReason"]`，单串 ≤32 字符、最多 16 项，可省略；中枢据此判断是否启用精准连播，缺省按旧版设备降级处理） |
+| 中枢→电视 | play | {url, title, mimeType, subtitle?, audio?, playSeq?}（subtitle 为 {source: "off"\|"external"\|"embedded", url?, mimeType?, language?, title?, codec?, streamIndex?}；source=external 时 url 必须为 http/https 且 mimeType 必填；source=embedded 时 streamIndex 为 ffprobe 流索引，电视端优先按标题/语言/编码匹配媒体轨道。audio 为 {source: "embedded", streamIndex, audioIndex, language?, title?, codec?}，streamIndex 为 ffprobe 流索引，audioIndex 为音频流顺序（0 开始），电视端用 ExoPlayer 音轨 TrackSelectionOverride 选中该轨；`playSeq` 为中枢侧按设备单调递增的播放序号，从 1 开始，可选下发，旧版电视忽略该字段） |
 | 中枢→电视 | pause / resume / stop | {} |
 | 中枢→电视 | seek | {positionMs} |
 | 中枢→电视 | getStatus | {} |
-| 电视→中枢 | status | {state: idle\|buffering\|playing\|paused\|error, positionMs, durationMs}（播放中每 1s 推送，状态变化立即推送） |
+| 电视→中枢 | status | {state: idle\|buffering\|playing\|paused\|error, positionMs, durationMs, playSeq?, endReason?}（播放中每 1s 推送，状态变化立即推送；`playSeq` 回带当前播放序号，中枢丢弃序号不匹配的过期消息；`endReason` 仅在与 `play` 的 `playSeq` 对应的结束事件上出现，取值为 `natural`\|`manual`\|`error`，分别表示自然播完、用户手动停止/遥控返回、播放错误；缺省表示旧版电视，中枢回退到 95% 进度启发式判定） |
 | 电视→中枢 | error | {code, message} |
 
 ## 通道 B：控制台 ↔ 中枢（9420，路径 /console）
@@ -38,7 +38,7 @@
 | 控制台→中枢 | clearHistory | {} |
 | 控制台→中枢 | getNetworkSettings | {}（读取网络设置，响应 networkSettings） |
 | 控制台→中枢 | saveNetworkSettings | {proxy?, githubMirror?, githubToken?, catalogUrl?, clearGithubToken?}（保存后响应 networkSettings；githubToken 只写不读，clearGithubToken=true 清除已保存 Token） |
-| 控制台→中枢 | queueAdd | {deviceId, path, subtitleMode?, subtitleTrack?, audioTrack?}（仅 DLNA；队列为空时首项立即开始播放，否则追加到队尾；subtitleMode 为 auto\|server\|off，subtitleTrack/audioTrack 与 cast 相同，自动连播沿用） |
+| 控制台→中枢 | queueAdd | {deviceId, path, subtitleMode?, subtitleTrack?, audioTrack?}（DLNA 与 CastHub TV App 通用；队列为空时首项立即开始播放，否则追加到队尾；subtitleMode 为 auto\|server\|off，subtitleTrack/audioTrack 与 cast 相同，自动连播沿用） |
 | 控制台→中枢 | queuePlay | {deviceId}（开始或继续该设备队列；空队列返回 error） |
 | 控制台→中枢 | queueRemove | {deviceId, index}（当前播放项返回 error，需先停止） |
 | 控制台→中枢 | queueClear | {deviceId}（正在播放时先停止，再清空队列） |
@@ -79,14 +79,15 @@
 - 投屏前指定音轨（新增）：控制台通过 `getAudioTracks` 获取视频的内嵌音轨列表（`tracks[]` 含语言、标题、编码、声道及 `supports.app`/`supports.dlna`），用户选择后 `cast`/`queueAdd` 传 `audioTrack`（`embedded:<streamIndex>`，auto/省略为自动）。APP 端中枢在 `play` 消息中下发 `audio`，电视端 ExoPlayer 用 `C.TRACK_TYPE_AUDIO` 的 `TrackSelectionOverride` 原生切换（同时下发 `audioIndex` 作为音频流顺序，避免容器 track id 与 ffprobe 序号不一致时选错）；DLNA 端中枢用 `ffmpeg -map 0:v:0 -map 0:<streamIndex> -c copy` 生成锁定音轨缓存副本（有字幕选择时同时生成去字幕副本并抽 SRT，字幕处理失败时回退为保留内嵌字幕的锁定音轨副本）。音轨选择只在投屏开始时生效，播放中不切换；DLNA 需要 ffmpeg/ffprobe，缺失时该选项不可用。
 - 测试降级：环境变量 `DLNA_SEED`（逗号分隔的 `device.xml` URL）可跳过 SSDP 直接注入设备，用于 AP 隔离网络或沙箱多播不可达场景。
 
-## 播放队列（仅 DLNA，协议增量）
+## 播放队列（DLNA 与 CastHub TV 通用，协议增量）
 
 - 队列按设备保存在中枢进程内存中，不持久化；控制台连接建立时，中枢会为每个已有队列发送一条 `queue` 快照。队列项保存媒体库相对路径 `path`、显示名 `name` 以及入队时选择的 `audioTrack`/`subtitleMode`/`subtitleTrack`（可选，自动连播沿用同一音轨与字幕设置），每次真正播放该项时才生成签名媒体 URL。
-- 队列为空时第一次 `queueAdd` 会把该项作为第 1 项并立即开始播放；队列已有内容时只追加到队尾，不打断当前项。普通 `cast`（单文件投屏/从头）会先清空该 DLNA 设备的队列，再按原投屏流程播放。
+- 队列为空时第一次 `queueAdd` 会把该项作为第 1 项并立即开始播放；队列已有内容时只追加到队尾，不打断当前项。普通 `cast`（单文件投屏/从头）会先清空该设备的队列，再按原投屏流程播放。
 - `queue.state` 为 `idle`（空队列）、`playing`、`switching`（正在投下一项）、`paused`（手动停止或播放失败，保留队列）或 `completed`（最后一项自然结束，不循环）。`currentIndex` 未开始时为 -1。
-- 自动连播由服务器执行，不依赖控制台页面：当前项自然结束（播放器由 `playing` 转为 `idle`，且位置达到时长的 95%）后等待 `DLNA_AUTO_NEXT_DELAY_MS`（默认 1500ms）自动播放下一项；最后一项结束后停在最后一项并置为 `completed`，不重复投最后一项。切集期间通过 `switching` 锁和播放令牌忽略旧视频的 STOPPED 轮询，避免连跳；自动下一项失败会置为 `paused` 并广播错误，连续失败 2 次停止自动尝试。
-- 手动 `control` 的 `stop` 只停止当前播放并保留队列为 `paused`，不会触发自动下一项；之后的 `queuePlay` 从当前项从头播放。`queueRemove` 不允许移除当前播放项；`queueClear` 会先停止当前播放再清空。
-- 队列内的每一项仍独立走现有 DLNA 字幕准备流程，任何时刻最多只输出一条字幕。
+- 自动连播由服务器执行，不依赖控制台页面。自然结束的判定分两条路径：CastHub TV App 通过 `status.endReason = "natural"` 精确上报（配合 `playSeq` 丢弃过期事件）；DLNA 与未上报 `endReason` 的旧版 App 仍回退到「播放器由 `playing` 转为 `idle`，且位置达到时长的 95%」的启发式判定。判定为自然结束后等待 `QUEUE_AUTO_NEXT_DELAY_MS`（默认 1500ms，须为正整数，非法值按默认处理；未设置时回退读取旧变量 `DLNA_AUTO_NEXT_DELAY_MS`）自动播放下一项；最后一项结束后停在最后一项并置为 `completed`，不重复投最后一项。切集期间通过 `switching` 锁和播放令牌忽略旧视频的 STOPPED 轮询，避免连跳；自动下一项失败会置为 `paused` 并广播错误，连续失败 2 次停止自动尝试。
+- 手动停止（控制台 `control` 的 `stop`，或电视端上报 `status.endReason = "manual"`，例如遥控返回键）只停止当前播放并保留队列为 `paused`，不会触发自动下一项；即使在片尾 95% 之后或切集倒计时期间发生，也一律按手动处理。之后的 `queuePlay` 从当前项从头播放。`queueRemove` 不允许移除当前播放项；`queueClear` 会先停止当前播放再清空。
+- 队列内的每一项仍独立走现有音轨/字幕准备流程（DLNA 为 ffmpeg 副本，APP 为 ExoPlayer 轨道覆盖），任何时刻最多只输出一条字幕。
+- 兼容性：`PROTOCOL_VERSION` 保持 `1`。新增字段全部可选——旧版电视忽略 `play.playSeq`、不回传 `playSeq`/`endReason`，中枢自动回退 95% 启发式；旧版中枢不认识 `helloAck.capabilities` 时忽略该字段，控制台在设备缺少 `endReason` 能力时会提示「电视端版本较旧，建议更新以获得无缝连播」，但不禁用队列按钮。
 
 ## 电视助手（应用目录，协议增量）
 

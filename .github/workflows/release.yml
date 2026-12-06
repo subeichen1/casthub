@@ -62,6 +62,8 @@ jobs:
         run: cd server; npm run e2e:all
       - name: Build server
         run: cd server; npm run build
+      - name: Unit tests
+        run: cd server; npm run test:unit
       - name: Decode code-signing certificate
         shell: pwsh
         env:

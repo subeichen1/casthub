@@ -19,7 +19,7 @@ CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控
 
 ![CastHub 浏览器控制台](docs/console-playing.png)
 
-> 当前版本：**v0.3.7**。主线投屏链路已通过自动化端到端测试；DLNA 是兼容性降级路径，具体限制见 [DLNA 兼容模式](#dlna-兼容模式降级)。
+> 当前版本：**v0.4.0**。主线投屏链路已通过自动化端到端测试；DLNA 是兼容性降级路径，具体限制见 [DLNA 兼容模式](#dlna-兼容模式降级)。
 
 ## 核心特性
 
@@ -197,16 +197,29 @@ casthub/
 │   ├── src/devices.ts       # 设备注册 + 中枢→电视 WS 客户端（指数退避重连）
 │   ├── src/dlna.ts          # DLNA 发现、SOAP 控制与状态轮询（降级模式）
 │   ├── src/history.ts       # 播放历史接口 + SQLite/JSON 存储
-│   ├── src/console-ws.ts    # 控制台 ↔ 中枢 WS
+│   ├── src/types.ts         # 共享类型：设备视图、电视状态与协议载荷
+│   ├── src/security.ts      # 控制台令牌、媒体 URL 签名与常量时间比较
+│   ├── src/play-queue.ts    # 设备无关播放队列与自动连播（DLNA + CastHub TV）
+│   ├── src/console-ws.ts    # 控制台 ↔ 中枢 WS（薄路由层，转发到下列模块）
+│   ├── src/console-errors.ts # 可直接展示给控制台的业务错误类型
+│   ├── src/track-planner.ts # 音轨/字幕探测与投屏轨道策略（纯决策，不感知 WS）
+│   ├── src/cast-coordinator.ts # 投屏编排：代际锁、启动超时、队列托管与设备回调
+│   ├── src/audio-tracks.ts  # 投屏前音轨清单（ffprobe 探测内嵌音轨）
+│   ├── src/subtitle-tracks.ts # 投屏前字幕轨清单（内嵌 + 外挂合并）
+│   ├── src/subtitles.ts     # 多格式字幕扫描、单条选择与统一转 UTF-8 SRT
+│   ├── src/embedded-subtitles.ts # 内嵌字幕探测、文本抽取与去字幕副本缓存
 │   ├── src/tv-apps.ts       # TV 应用目录（官方 CastHub TV + 第三方应用）、变体匹配与设备属性解析
+│   ├── src/tv-install-policy.ts # 电视品牌安装策略与提示文案（纯判断）
 │   ├── src/tv-desktop.ts    # APK 下载、ADB 探测与安装
 │   ├── src/tv-release-resolver.ts # GitHub Releases / 静态目录 / ETag 缓存解析
+│   ├── src/tcl-multiscreen.ts # TCL / 雷鸟多屏互动 APK 推送（TCP 6553）
 │   ├── src/tv-apps-meta.json # TV 应用元数据（后端与目录构建脚本共用）
 │   ├── src/network-config.ts # 网络设置读取、校验与持久化
-│   ├── src/network-fetch.ts  # undici 代理 / 网络客户端
+│   ├── src/network-fetch.ts # undici 代理 / 网络客户端
+│   ├── src/log.ts           # 按大小轮转的日志流
 │   ├── public/              # 控制台网页（原生 HTML/JS，无构建）
 │   ├── data/                # 播放历史数据库（运行时生成，已 gitignore）
-│   └── scripts/             # fake-tv / e2e / e2e-tv-* / build-tv-catalog / fake-dlna
+│   └── scripts/             # fake-tv / fake-dlna / e2e-* / test-* / perf-smoke / build-tv-catalog
 ├── tv-app/                  # Android TV App（Kotlin + Media3）
 │   └── app/src/main/java/io/casthub/tv/
 │       ├── MainActivity.kt  # 配对屏：本机 WS 地址 + 8 位配对码
@@ -214,7 +227,7 @@ casthub/
 │       ├── PlayerActivity.kt# ExoPlayer 全屏播放
 │       └── Protocol.kt      # 消息数据类
 ├── scripts/                 # 安装与部署脚本
-├── docs/                    # 截图与演示文件
+├── docs/                    # 截图、性能基线与演示文件
 └── .github/workflows/       # GitHub Actions CI + TV 目录定时生成
 ```
 
@@ -393,13 +406,13 @@ Samsung 场景还会在 `/media` 的 GET/HEAD 响应加 `CaptionInfo.sec: <完�
 - **DLNA 投屏**：中枢用 ffmpeg 做无损封装（`-map 0:v:0 -map 0:<音轨序号> -c copy`）生成锁定音轨的缓存副本，再交给电视播放；若同时选择了内嵌字幕，会生成去字幕副本并抽取 SRT，避免电视自行选错音轨或叠字幕；若字幕处理失败但已锁定音轨，则回退为保留内嵌字幕的锁定音轨副本。
 - 音轨与字幕都只在投屏开始时生效，播放中不切换；DLNA 音轨切换依赖 ffmpeg/ffprobe，缺失时界面会禁用该选项并提示。缓存与字幕副本共用 `data/cache/embedded-subtitles` 及 7 天清理策略。
 
-### 播放队列与自动连播（仅 DLNA）
+### 播放队列与自动连播（DLNA 与 CastHub TV 通用）
 
-选中 DLNA 设备后，媒体库的每个视频行会出现「加入队列」按钮。队列为空时，第一次加入会作为第 1 项立即开始播放；队列已有内容时，新视频只追加到队尾，不打断当前播放，点击顺序就是播放顺序。右侧「播放队列」面板显示序号、文件名、当前项高亮以及「正在播放 2/5」等状态，提供「开始播放/继续队列」「移除」「清空」操作；当前播放项不允许移除，需先停止，清空时若正在播放会先停止再清空。
+选中任意设备（DLNA 渲染器或已配对的 CastHub TV App）后，媒体库的每个视频行会出现「加入队列」按钮。队列为空时，第一次加入会作为第 1 项立即开始播放；队列已有内容时，新视频只追加到队尾，不打断当前播放，点击顺序就是播放顺序。右侧「播放队列」面板显示序号、文件名、当前项高亮以及「正在播放 2/5」等状态，提供「开始播放/继续队列」「移除」「清空」操作；当前播放项不允许移除，需先停止，清空时若正在播放会先停止再清空。
 
-自动连播完全由服务器执行，不依赖 PC 页面是否打开；PC 刷新或断开后队列继续播放。当前项自然结束后等待 `DLNA_AUTO_NEXT_DELAY_MS`（默认 1500ms，须为正整数，非法值按默认处理）自动播放下一项；最后一项结束后队列显示「队列已完成」，停在最后一项，不循环、不重复投最后一项。手动停止只停止当前播放并把队列置为暂停，保留队列，不会自动跳下一项；再次点「开始播放/继续队列」从当前项从头播放（第一项首次开始仍可沿用既有断点续播逻辑）。
+自动连播完全由服务器执行，不依赖 PC 页面是否打开；PC 刷新或断开后队列继续播放。当前项自然结束后等待 `QUEUE_AUTO_NEXT_DELAY_MS`（默认 1500ms，须为正整数，非法值按默认处理；未设置时回退读取旧变量 `DLNA_AUTO_NEXT_DELAY_MS`）自动播放下一项；最后一项结束后队列显示「队列已完成」，停在最后一项，不循环、不重复投最后一项。手动停止只停止当前播放并把队列置为暂停，保留队列，不会自动跳下一项；再次点「开始播放/继续队列」从当前项从头播放（第一项首次开始仍可沿用既有断点续播逻辑）。
 
-普通「投屏/从头」是单文件操作：如果该 DLNA 设备已有队列，会先清空队列再按原逻辑投屏，避免旧队列在后台继续跳。队列只保存在服务器进程内存中，服务重启后清空；队列项保存媒体库相对路径、显示名以及入队时选择的音轨/字幕模式/字幕轨，真正播放时才生成签名 URL。队列内每一项都独立走现有的 DLNA 音轨与字幕准备流程，自动连播沿用该项入队时选择的音轨和字幕，仍然保证任何时刻最多只向电视输出一条字幕。
+普通「投屏/从头」是单文件操作：如果该设备已有队列，会先清空队列再按原逻辑投屏，避免旧队列在后台继续跳。队列只保存在服务器进程内存中，服务重启后清空；队列项保存媒体库相对路径、显示名以及入队时选择的音轨/字幕模式/字幕轨，真正播放时才生成签名 URL。队列内每一项都独立走现有的音轨与字幕准备流程（DLNA 为 ffmpeg 副本，App 为 ExoPlayer 轨道覆盖），自动连播沿用该项入队时选择的音轨和字幕，仍然保证任何时刻最多只向电视输出一条字幕。旧版 TV App（`helloAck` 未上报 `endReason` 能力）仍可加入队列，但自然结束只能按 95% 进度启发式判定，控制台会在队列面板提示「电视端版本较旧，建议更新以获得无缝连播」。
 
 ### 设备如何出现
 
@@ -615,12 +628,14 @@ node --import tsx scripts/e2e-subtitles.mjs # 多格式字幕解析 + /api/subti
 node --import tsx scripts/e2e-embedded-subtitles.mjs # 内嵌字幕三模式 + 缓存路由 + DLNA DIDL
 node --import tsx scripts/e2e-subtitle-tracks.mjs # 字幕轨清单 + getSubtitles + APP/DLNA 指定轨道
 node --import tsx scripts/e2e-audio-tracks.mjs # 音轨清单 + getAudioTracks + APP/DLNA 指定音轨 + ffmpeg 音轨副本
-npm run e2e-queue   # DLNA 播放队列 + 自动连播 + 停止/清空
+npm run e2e-queue   # 播放队列（DLNA）+ 自动连播 + 停止/清空
+npm run e2e-app-queue # TV App 队列：playSeq/endReason 无缝连播、片尾返回不误跳、过渡窗内取消切集、旧版 APK 降级
 npm run e2e-tv-desktop # 电视助手：fake adb 覆盖 Aerial 安装/未授权/厂商拒绝/还原 + CastHub TV 官方电视端安装/卸载 + 红果三变体安装与共存 + TVBox 六变体（共享包名）+ 按系统属性自动匹配变体
 npm run e2e-tv-release # TV release 解析：Tag 过滤 / 自动匹配 / 大小上限
 npm run e2e-tv-catalog # 静态目录构建：digest / checksums / 旧数据保留
 npm run e2e-tv-network # 网络设置 / 代理 / 镜像回退 / SHA-256 / Range 续传 / 并发合并
 npm run e2e-security # 安全边界与历史存储恢复
+npm run test:unit   # 核心模块单元测试（track-planner / cast-coordinator）
 npm run test:updater # 桌面自动更新器单元测试
 ```
 
@@ -639,7 +654,7 @@ curl -H "x-casthub-token: $TOKEN" http://127.0.0.1:9420/api/files
 curl -H "x-casthub-token: $TOKEN" -r 0-1023 http://127.0.0.1:9420/media/test.mp4
 ```
 
-CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执行 `npm ci`、类型检查、构建、生产与开发依赖审计（`npm audit --audit-level=high`）和十五条 e2e（App 投屏、设备配对持久化、DLNA、播放历史、字幕、内嵌字幕、字幕轨选择、音轨选择、播放队列、投屏超时、电视助手、TV release、TV catalog、TV network、安全），并构建 Android debug APK；发布由 `.github/workflows/release.yml` 使用签名材料产出带 `checksums.txt` 的 Release。
+CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执行 `npm ci`、类型检查、lint、构建、生产与开发依赖审计（`npm audit --audit-level=high`）、单元测试（`test:unit` / `test:updater`）和十六套 e2e（`npm run e2e:all`：App 投屏、设备配对持久化、DLNA、播放历史、字幕、内嵌字幕、字幕轨选择、音轨选择、播放队列、TV App 队列、投屏超时、电视助手、TV release、TV catalog、TV network、安全），并构建 Android debug APK 与执行 `lintRelease`；发布由 `.github/workflows/release.yml` 使用签名材料产出带 `checksums.txt` 的 Release。
 
 ## 常见问题
 
@@ -661,6 +676,7 @@ CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执
 - [PROTOCOL.md](PROTOCOL.md)：WS 协议与 REST 规范（实现唯一依据）
 - [SECURITY.md](SECURITY.md)：安全模型、信任边界与发布基线
 - [CHANGELOG.md](CHANGELOG.md)：版本更新记录
+- [docs/PERFORMANCE.md](docs/PERFORMANCE.md)：文件浏览与媒体流的性能基线（本机实测）
 
 ## 许可证
 
