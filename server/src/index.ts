@@ -10,11 +10,24 @@ import { DeviceManager } from "./devices";
 import { DlnaService } from "./dlna";
 import { registerFileRoutes } from "./files";
 import { createHistoryStore, HistoryRecorder } from "./history";
+import {
+  loadMediaRootRegistry,
+  normalizeMediaDirSpecs,
+  parseMediaDirsEnv,
+  type MediaDirConfigInput,
+  type MediaRootSpec,
+} from "./media-roots";
 import { detectEmbeddedSubtitleTools } from "./embedded-subtitles";
 import { TvDesktopService } from "./tv-desktop";
 import { createRotatingLogStream } from "./log";
 import { resolveConsoleToken } from "./security";
-import { emptyNetworkConfig, NetworkSettingsService, normalizeNetworkConfig, resolveNetworkConfig, type NetworkConfig } from "./network-config";
+import {
+  emptyNetworkConfig,
+  NetworkSettingsService,
+  normalizeNetworkConfig,
+  resolveNetworkConfig,
+  type NetworkConfig,
+} from "./network-config";
 import { NetworkClient } from "./network-fetch";
 
 const DEFAULT_PORT = 9420;
@@ -23,12 +36,20 @@ const PUBLIC_DIR = path.resolve(__dirname, "..", "public");
 
 export interface ServerConfig {
   mediaDir: string;
+  /** 多根目录配置；缺省时回退到 mediaDir 单根。 */
+  mediaDirs?: MediaDirConfigInput[];
   publicBaseUrl?: string;
   consoleToken?: string;
   /** 最终历史数据目录（通常由 DATA_DIR / PORTABLE_EXECUTABLE_DIR 推导而来）。 */
   dataDir?: string;
   /** 网络、代理与 GitHub 访问配置；缺省全部为空。 */
   network?: NetworkConfig;
+}
+
+/** resolveServerConfig 的结果：mediaDirs 为规范化后的根目录集合，mediaDir 保持为第一个根以兼容旧调用方。 */
+export interface ResolvedServerConfig extends ServerConfig {
+  mediaDir: string;
+  mediaDirs: MediaRootSpec[];
 }
 
 export interface ServerHandle {
@@ -76,6 +97,16 @@ export function readConfigFile(dir: string): Partial<ServerConfig> {
   if (typeof obj.mediaDir === "string" && obj.mediaDir.trim()) {
     result.mediaDir = path.resolve(dir, obj.mediaDir.trim());
   }
+  if (obj.mediaDirs !== undefined) {
+    if (!Array.isArray(obj.mediaDirs) || obj.mediaDirs.length === 0) {
+      throw new Error("config.json 的 mediaDirs 必须是非空数组");
+    }
+    try {
+      result.mediaDirs = normalizeMediaDirSpecs(obj.mediaDirs as MediaDirConfigInput[], dir);
+    } catch (error) {
+      throw new Error("config.json 的 mediaDirs 配置无效: " + (error as Error).message);
+    }
+  }
   if (obj.publicBaseUrl !== undefined && typeof obj.publicBaseUrl !== "string") {
     throw new Error("config.json 的 publicBaseUrl 必须是字符串");
   }
@@ -102,16 +133,43 @@ export function readConfigFile(dir: string): Partial<ServerConfig> {
  * 配置来源优先级：环境变量 > config.json > 调用方传入的默认值。
  * config.json 从 configDir（默认运行目录）读取。
  */
-export function resolveServerConfig(config: ServerConfig, configDir: string = process.cwd()): ServerConfig {
+export function resolveServerConfig(config: ServerConfig, configDir: string = process.cwd()): ResolvedServerConfig {
   const fileConfig = readConfigFile(configDir);
+  const envMediaDirs = (process.env.MEDIA_DIRS ?? "").trim();
   const envMediaDir = (process.env.MEDIA_DIR ?? "").trim();
   const envPublicBaseUrl = process.env.PUBLIC_BASE_URL;
-  const mediaDir = envMediaDir ? path.resolve(envMediaDir) : fileConfig.mediaDir ?? path.resolve(config.mediaDir);
+  // 媒体根优先级：MEDIA_DIRS > MEDIA_DIR > config.json mediaDirs > config.json mediaDir > 调用方默认值。
+  const mediaDirs = resolveMediaDirs(config, fileConfig, envMediaDirs, envMediaDir, configDir);
   const publicBaseUrl =
-    envPublicBaseUrl !== undefined ? envPublicBaseUrl.trim() : fileConfig.publicBaseUrl ?? config.publicBaseUrl;
+    envPublicBaseUrl !== undefined ? envPublicBaseUrl.trim() : (fileConfig.publicBaseUrl ?? config.publicBaseUrl);
   const consoleToken = fileConfig.consoleToken ?? config.consoleToken;
   const network = resolveNetworkConfig(fileConfig.network ?? config.network ?? emptyNetworkConfig());
-  return { mediaDir, publicBaseUrl, consoleToken, dataDir: resolveDataDir(config), network };
+  return {
+    mediaDir: mediaDirs[0].path,
+    mediaDirs,
+    publicBaseUrl,
+    consoleToken,
+    dataDir: resolveDataDir(config),
+    network,
+  };
+}
+
+/** 按 5 级优先链确定媒体根集合；任一层配置非法时直接抛错，不静默回退。 */
+function resolveMediaDirs(
+  config: ServerConfig,
+  fileConfig: Partial<ServerConfig>,
+  envMediaDirs: string,
+  envMediaDir: string,
+  configDir: string,
+): MediaRootSpec[] {
+  if (envMediaDirs) return normalizeMediaDirSpecs(parseMediaDirsEnv(envMediaDirs), process.cwd());
+  if (envMediaDir) return normalizeMediaDirSpecs([envMediaDir], process.cwd());
+  if (fileConfig.mediaDirs && fileConfig.mediaDirs.length > 0) {
+    return normalizeMediaDirSpecs(fileConfig.mediaDirs, configDir);
+  }
+  if (fileConfig.mediaDir) return normalizeMediaDirSpecs([fileConfig.mediaDir], configDir);
+  if (config.mediaDirs && config.mediaDirs.length > 0) return normalizeMediaDirSpecs(config.mediaDirs, configDir);
+  return normalizeMediaDirSpecs([config.mediaDir], configDir);
 }
 
 /**
@@ -190,7 +248,6 @@ function formatHostForUrl(host: string): string {
 export async function startServer(config: ServerConfig): Promise<ServerHandle> {
   const configDir = (process.env.CASTHUB_CONFIG_DIR ?? "").trim() || process.cwd();
   const resolved = resolveServerConfig(config, configDir);
-  await fs.promises.mkdir(resolved.mediaDir, { recursive: true });
 
   const port = Number(process.env.PORT ?? DEFAULT_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -205,13 +262,16 @@ export async function startServer(config: ServerConfig): Promise<ServerHandle> {
   const consoleToken = resolveConsoleToken(configDir, resolved.consoleToken);
   const mediaSigningKey = randomBytes(32);
 
-  const networkSettings = new NetworkSettingsService(configDir, resolved.network as ReturnType<typeof resolveNetworkConfig>);
+  const networkSettings = new NetworkSettingsService(
+    configDir,
+    resolved.network as ReturnType<typeof resolveNetworkConfig>,
+  );
   const networkClient = new NetworkClient(networkSettings.config);
 
   const logFile = (process.env.CASTHUB_LOG_FILE ?? "").trim();
   const app = Fastify({
     logger: logFile ? { level: "info", stream: createRotatingLogStream(logFile) } : true,
-    logController: new LogController({ disableRequestLogging: true })
+    logController: new LogController({ disableRequestLogging: true }),
   });
   app.addHook("onRequest", async (request) => {
     request.log.info({ method: request.method, url: sanitizeRequestUrl(request.url) }, "incoming request");
@@ -222,9 +282,9 @@ export async function startServer(config: ServerConfig): Promise<ServerHandle> {
         method: request.method,
         url: sanitizeRequestUrl(request.url),
         statusCode: reply.statusCode,
-        responseTimeMs: Math.round(reply.elapsedTime)
+        responseTimeMs: Math.round(reply.elapsedTime),
       },
-      "request completed"
+      "request completed",
     );
   });
   app.addHook("onClose", async () => {
@@ -234,6 +294,20 @@ export async function startServer(config: ServerConfig): Promise<ServerHandle> {
   const devices = new DeviceManager(deviceStoreFile);
   const dlna = new DlnaService();
   app.log.info(`设备配对记录: ${deviceStoreFile}`);
+  // 单根沿用自动建目录；多根不自动创建，离线盘跳过并告警，但 isMultiRoot 形态保持稳定。
+  const mediaRoots = await loadMediaRootRegistry(resolved.mediaDirs, {
+    autoCreateSingle: true,
+    onWarning: (message) => app.log.warn(message),
+  });
+  const mediaRoot = mediaRoots.primaryRoot.path;
+  if (mediaRoots.isMultiRoot) {
+    app.log.info(
+      `媒体根目录: ${mediaRoots.roots.map((root) => root.id + "=" + root.path).join(", ")}` +
+        (mediaRoots.offlineRoots.length > 0
+          ? `（离线 ${mediaRoots.offlineRoots.length} 个: ${mediaRoots.offlineRoots.map((root) => root.path).join(", ")}）`
+          : ""),
+    );
+  }
   const historyHandle = createHistoryStore(resolved.dataDir as string);
   const history = new HistoryRecorder(historyHandle.store);
   app.log.info(`播放历史存储: ${historyHandle.kind}  ${historyHandle.filePath}`);
@@ -241,12 +315,12 @@ export async function startServer(config: ServerConfig): Promise<ServerHandle> {
   await fs.promises.mkdir(embeddedCacheDir, { recursive: true });
   const embeddedTools = await detectEmbeddedSubtitleTools();
   app.log.info(
-    `内嵌字幕工具: ffprobe=${embeddedTools.ffprobe ? "可用" : "不可用"} ffmpeg=${embeddedTools.ffmpeg ? "可用" : "不可用"}`
+    `内嵌字幕工具: ffprobe=${embeddedTools.ffprobe ? "可用" : "不可用"} ffmpeg=${embeddedTools.ffmpeg ? "可用" : "不可用"}`,
   );
   const tvDesktop = new TvDesktopService({
     cacheDir: path.join(resolved.dataDir as string, "cache", "tv-desktop"),
     networkSettings,
-    networkClient
+    networkClient,
   });
   // 保存网络设置时：Agent 立即切换，同时失效发布信息/解析器缓存，无需重启服务。
   networkSettings.onChange = (next) => {
@@ -261,7 +335,7 @@ export async function startServer(config: ServerConfig): Promise<ServerHandle> {
     reply.header("Referrer-Policy", "no-referrer");
     reply.header(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; frame-ancestors 'none'"
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; frame-ancestors 'none'",
     );
     return payload;
   });
@@ -269,23 +343,23 @@ export async function startServer(config: ServerConfig): Promise<ServerHandle> {
   // 媒体地址必须在监听前确定；显式配置优先，否则探测局域网地址。
   const explicitPublicBaseUrl = (resolved.publicBaseUrl ?? "").trim();
   const lanIp = detectLanIpv4();
-  const publicHost = host === "0.0.0.0" || host === "::" ? lanIp ?? "127.0.0.1" : host;
+  const publicHost = host === "0.0.0.0" || host === "::" ? (lanIp ?? "127.0.0.1") : host;
   const publicBaseUrl = (explicitPublicBaseUrl || `http://${formatHostForUrl(publicHost)}:${port}`).replace(/\/+$/, "");
 
-  await registerFileRoutes(app, resolved.mediaDir, {
+  await registerFileRoutes(app, mediaRoot, {
     consoleToken,
     mediaSigningKey,
     publicBaseUrl,
     embeddedCacheDir,
   });
-  const consoleWs = attachConsoleWs(app, devices, resolved.mediaDir, dlna, {
+  const consoleWs = attachConsoleWs(app, devices, mediaRoot, dlna, {
     consoleToken,
     publicBaseUrl,
     mediaSigningKey,
     history,
     embeddedCacheDir,
     tvDesktop,
-    networkSettings
+    networkSettings,
   });
   // 回调已注册，恢复上次保存的设备并自动重连；电视端保持同一配对码即可无需重新配对。
   devices.start();
@@ -324,7 +398,7 @@ export async function startServer(config: ServerConfig): Promise<ServerHandle> {
   const displayHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
   const url = `http://${formatHostForUrl(displayHost)}:${port}`;
   app.log.info(
-    `CastHub 已启动 ${url}  MEDIA_BASE=${publicBaseUrl}  MEDIA_DIR=${resolved.mediaDir}  HISTORY=${historyHandle.kind}:${historyHandle.filePath}`
+    `CastHub 已启动 ${url}  MEDIA_BASE=${publicBaseUrl}  MEDIA_DIR=${mediaRoot}  HISTORY=${historyHandle.kind}:${historyHandle.filePath}`,
   );
   try {
     await dlna.start();
