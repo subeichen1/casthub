@@ -305,6 +305,24 @@ function parseSha256Digest(digest: unknown): string | null {
   return match ? match[1].toLowerCase() : null;
 }
 
+/** 测试环境放行本机 http:// 资产：与 tv-release-resolver / tv-desktop 的 CASTHUB_ALLOW_INSECURE_LOOPBACK 语义一致。 */
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "127.0.0.1" || host === "::1" || host === "localhost";
+}
+
+/** 目录资产地址：默认必须 https；仅显式开启测试开关时放行本机回环 http。 */
+function isAllowedAssetUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "https:") return true;
+    const allowLoopback = (process.env.CASTHUB_ALLOW_INSECURE_LOOPBACK ?? "").trim() === "1";
+    return parsed.protocol === "http:" && allowLoopback && isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 /** 从 GitHub release JSON 里挑出该变体的 APK；资产缺失时返回 null。 */
 export function parseAppRelease(
   app: TvAppDefinition,
@@ -328,7 +346,7 @@ export function parseAppRelease(
       const name = typeof asset.name === "string" ? asset.name : "";
       if (!/\.apk$/i.test(name)) continue;
       const url = typeof asset.browser_download_url === "string" ? asset.browser_download_url : "";
-      if (!/^https:\/\//i.test(url)) continue;
+      if (!isAllowedAssetUrl(url)) continue;
       apkAssets.push(asset);
     }
     if (apkAssets.length !== 1) return null;
@@ -345,7 +363,7 @@ export function parseAppRelease(
       : name.startsWith(variant.assetName.split("{version}")[0]) && /\.apk$/i.test(name);
     if (!matches) continue;
     const url = typeof asset.browser_download_url === "string" ? asset.browser_download_url : "";
-    if (!/^https:\/\//i.test(url)) continue;
+    if (!isAllowedAssetUrl(url)) continue;
     return buildRelease(app, variant, data, tag, version, name, asset);
   }
   return null;

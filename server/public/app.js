@@ -154,6 +154,7 @@
     tvDesktopAdbStatus: document.getElementById("tvDesktopAdbStatus"),
     tvDesktopIntro: document.getElementById("tvDesktopIntro"),
     tvDesktopApp: document.getElementById("tvDesktopApp"),
+    tvDesktopCatalogHint: document.getElementById("tvDesktopCatalogHint"),
     tvDesktopVariantRow: document.getElementById("tvDesktopVariantRow"),
     tvDesktopVariant: document.getElementById("tvDesktopVariant"),
     tvDesktopAppNotice: document.getElementById("tvDesktopAppNotice"),
@@ -2078,6 +2079,28 @@
     }
   }
 
+  function renderTvCatalogHint(catalog) {
+    if (!els.tvDesktopCatalogHint) return;
+    if (!catalog || typeof catalog !== "object") {
+      els.tvDesktopCatalogHint.textContent = "";
+      els.tvDesktopCatalogHint.hidden = true;
+      return;
+    }
+    const parts = [];
+    if (catalog.mode === "custom") {
+      const host = typeof catalog.host === "string" ? catalog.host : "";
+      parts.push("目录来源：自定义" + (host ? "（" + host + "）" : ""));
+      const added = Number(catalog.addedCount);
+      if (Number.isFinite(added) && added > 0) parts.push("已加载 " + added + " 个外部应用");
+    } else {
+      parts.push("目录来源：默认内置目录");
+    }
+    const warnings = Array.isArray(catalog.warnings) ? catalog.warnings : [];
+    if (warnings.length > 0) parts.push(warnings.length + " 条目录告警（已忽略非法项）");
+    els.tvDesktopCatalogHint.textContent = parts.join(" · ");
+    els.tvDesktopCatalogHint.hidden = false;
+  }
+
   function renderTvDesktop() {
     const info = state.tvDesktop;
     if (!info) {
@@ -2089,6 +2112,7 @@
     els.tvDesktopPanel.hidden = false;
 
     const apps = Array.isArray(info.apps) ? info.apps : [];
+    renderTvCatalogHint(info.catalog);
     let appName = info.appName || "Aerial";
     let installKind = info.installKind || "launcher";
     let selectionPending = false;
@@ -2098,7 +2122,7 @@
       apps.forEach(function (app) {
         const option = document.createElement("option");
         option.value = app.id;
-        option.textContent = app.name;
+        option.textContent = app.source === "catalog" ? app.name + "（自定义目录）" : app.name;
         els.tvDesktopApp.appendChild(option);
       });
       const keepApp = apps.some(function (app) {

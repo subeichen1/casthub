@@ -71,7 +71,7 @@ function matches(text: string, pattern: RegExp): boolean {
 /** 从 ro.product.brand / manufacturer / model / device 综合识别品牌（大小写不敏感）。 */
 export function identifyTvBrand(profile: TvDeviceProfile | null): BrandIdentity {
   const text = [profile?.brand, profile?.manufacturer, profile?.model, profile?.device]
-    .filter((value): value is string => Boolean(value && value.trim()))
+    .filter((value): value is string => Boolean(value?.trim()))
     .join(" ")
     .toLowerCase();
   if (!text) return { id: "generic", name: BRAND_NAMES.generic };
@@ -114,7 +114,7 @@ function createUsbGuide(
   brand: string,
   app: TvAppDefinition,
   reason: string,
-  options?: TvInstallGuideOptions
+  options?: TvInstallGuideOptions,
 ): TvInstallGuide {
   const asset = assetDisplayName(app, options);
   const isLauncher = app.installKind === "launcher";
@@ -139,6 +139,12 @@ function createUsbGuide(
     );
   } else if (app.id === "casthub") {
     notes.push("CastHub TV 是普通应用，不接管桌面；安装后按屏幕上的 ws:// 地址和 8 位配对码连接电脑。");
+  } else if (app.source === "catalog") {
+    notes.push(
+      "该应用来自自定义目录源（" +
+        app.homepage +
+        "），不是 CastHub 官方发布；请先确认目录来源可信，并核对 SHA-256 后再安装。",
+    );
   }
   return {
     brandId,
@@ -188,7 +194,7 @@ function createSkyworthGuide(app: TvAppDefinition, variant?: TvAppVariant): TvIn
 export function resolveTvInstallPolicy(
   profile: TvDeviceProfile | null,
   app: TvAppDefinition,
-  options?: TvInstallGuideOptions
+  options?: TvInstallGuideOptions,
 ): TvInstallPolicy {
   const identity = identifyTvBrand(profile);
   if (identity.id === "tcl") {
@@ -201,7 +207,7 @@ export function resolveTvInstallPolicy(
         identity.name,
         app,
         "TCL / 雷鸟固件会拒绝所有 adb install / pm install",
-        options
+        options,
       ),
       tip: null,
     };
@@ -238,7 +244,7 @@ export function installFailureGuide(
   output: string,
   policy: TvInstallPolicy,
   app: TvAppDefinition,
-  options?: TvInstallGuideOptions
+  options?: TvInstallGuideOptions,
 ): TvInstallGuide | null {
   const text = output.toLowerCase();
   if (text.includes("install_failed_verification_failure")) {
@@ -247,7 +253,7 @@ export function installFailureGuide(
       policy.brand,
       app,
       "电视固件拒绝了 ADB 安装（INSTALL_FAILED_VERIFICATION_FAILURE）",
-      options
+      options,
     );
   }
   if (text.includes("install_failed_user_restricted") && policy.brandId === "skyworth") {

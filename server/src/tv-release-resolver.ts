@@ -13,7 +13,7 @@ import {
   releaseJsonEnvName,
   releasesApiUrl,
   releasesListApiUrl,
-  selectReleaseFromList
+  selectReleaseFromList,
 } from "./tv-apps";
 
 const DEFAULT_CATALOG_URL = "https://raw.githubusercontent.com/subeichen1/casthub/catalog-data/tv-catalog.json";
@@ -123,7 +123,7 @@ function resolveMirror(option?: string): string {
 function githubHeaders(url: string, token: string): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "CastHub"
+    "User-Agent": "CastHub",
   };
   if (token && new URL(url).hostname === "api.github.com") {
     headers.Authorization = "Bearer " + token;
@@ -131,22 +131,57 @@ function githubHeaders(url: string, token: string): Record<string, string> {
   return headers;
 }
 
+/** 跟随重定向的上限：跳转链再长也不会把一次请求拖成无限循环。 */
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
+
+/**
+ * 每一跳单独构造请求头：GitHub 令牌只允许出现在 api.github.com。
+ * 目录 / release 资源跳去别的域名时必须剥离 Authorization，避免把令牌带给第三方。
+ */
+function headersForHop(headers: Record<string, string>, url: string): Record<string, string> {
+  if (new URL(url).hostname === "api.github.com") return headers;
+  if (!("Authorization" in headers)) return headers;
+  const next = { ...headers };
+  delete next.Authorization;
+  return next;
+}
+
+/**
+ * 手动跟随重定向：每一跳都在**发出请求之前**校验目标地址。
+ * redirect: "follow" 会让服务端先把包发给内网 / 云元数据地址再校验，既是真的 SSRF，
+ * 也会让 CI 在没有内网路由时卡到超时；这里改成 manual + 有界循环。
+ */
 async function fetchRaw(
   url: string,
   options: TvReleaseResolverOptions,
-  headers: Record<string, string>
+  headers: Record<string, string>,
 ): Promise<Response> {
   assertAllowedUrl(url);
   const fetcher = options.fetcher ?? (undiciFetch as typeof fetch);
-  const response = await fetcher(url, {
-    headers,
-    redirect: "follow",
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-  });
-  if (response.url && !isAllowedUrl(response.url)) {
-    throw new Error("请求重定向到了非 HTTPS 地址");
+  let currentUrl = url;
+  for (let hop = 0; ; hop += 1) {
+    const response = await fetcher(currentUrl, {
+      headers: headersForHop(headers, currentUrl),
+      redirect: "manual",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const location = REDIRECT_STATUSES.includes(response.status) ? response.headers.get("location") : null;
+    if (!location) return response;
+    // 重定向响应体必须主动释放，否则连接会一直占着 keep-alive 池。
+    await response.body?.cancel().catch(() => undefined);
+    if (hop >= MAX_REDIRECTS) throw new Error("请求重定向次数过多");
+    let nextUrl: string;
+    try {
+      nextUrl = new URL(location, currentUrl).toString();
+    } catch {
+      throw new Error("请求重定向地址无效");
+    }
+    // 发下一跳之前完成双校验：非法目标一个网络包都收不到（https 私网 / 非 https 都在这里挡下）。
+    if (!isAllowedUrl(nextUrl)) throw new Error("请求重定向到了非 HTTPS 地址");
+    assertRemoteNetworkUrl(nextUrl, "重定向地址");
+    currentUrl = nextUrl;
   }
-  return response;
 }
 
 async function readJsonAtomic(file: string, fallback: unknown): Promise<unknown> {
@@ -176,7 +211,7 @@ function asCacheEntry(value: unknown): CacheEntry | null {
   return {
     etag: typeof data.etag === "string" ? data.etag : null,
     fetchedAt: data.fetchedAt,
-    payload: data.payload
+    payload: data.payload,
   };
 }
 
@@ -196,7 +231,7 @@ function catalogCandidates(options: TvReleaseResolverOptions): string[] {
 }
 
 async function loadCatalog(
-  options: TvReleaseResolverOptions
+  options: TvReleaseResolverOptions,
 ): Promise<{ payload: Record<string, unknown>; warning: string | null }> {
   const cachePath = path.join(options.cacheDir, "catalog-cache.json");
   const cached = asCacheEntry(await readJsonAtomic(cachePath, null));
@@ -206,7 +241,7 @@ async function loadCatalog(
 
   const headers: Record<string, string> = {
     Accept: "application/json",
-    "User-Agent": "CastHub"
+    "User-Agent": "CastHub",
   };
   if (cached?.etag) headers["If-None-Match"] = cached.etag;
 
@@ -228,7 +263,7 @@ async function loadCatalog(
       const entry: CacheEntry = {
         etag: response.headers.get("etag"),
         fetchedAt: Date.now(),
-        payload
+        payload,
       };
       await writeJsonAtomic(cachePath, entry);
       return { payload: payload as Record<string, unknown>, warning: null };
@@ -240,20 +275,68 @@ async function loadCatalog(
   if (cached?.payload) {
     return {
       payload: cached.payload as Record<string, unknown>,
-      warning: "静态目录刷新失败，使用磁盘旧缓存: " + errorMessage(lastError)
+      warning: "静态目录刷新失败，使用磁盘旧缓存: " + errorMessage(lastError),
     };
   }
   throw new Error("静态目录不可用: " + errorMessage(lastError));
 }
 
+/** 目录来源：default 为内置默认目录，custom 为设置页 / 环境变量指定的外部目录。 */
+export type TvCatalogMode = "default" | "custom";
+
+/** 目录快照：只描述目录本身的状态，绝不因目录异常阻断内置应用。 */
+export interface CatalogSnapshot {
+  payload: Record<string, unknown> | null;
+  mode: TvCatalogMode;
+  catalogUrl: string;
+  host: string;
+  /** true 表示本次拉取失败、返回的是磁盘旧缓存。 */
+  stale: boolean;
+  warning?: string;
+}
+
+/**
+ * 读取目录快照（复用 loadCatalog 的 30 分钟磁盘缓存与 ETag）。
+ * 任何失败都降级为 payload=null / stale 标记，不抛异常。
+ */
+export async function loadTvCatalogSnapshot(options: TvReleaseResolverOptions): Promise<CatalogSnapshot> {
+  let catalogUrl = DEFAULT_CATALOG_URL;
+  let configWarning: string | null = null;
+  try {
+    catalogUrl = resolveCatalogUrl(options.catalogUrl);
+  } catch (caught) {
+    configWarning = "目录地址无效，已回退默认目录: " + errorMessage(caught);
+  }
+  const mode: TvCatalogMode = catalogUrl === DEFAULT_CATALOG_URL ? "default" : "custom";
+  let host = "";
+  try {
+    host = new URL(catalogUrl).hostname.toLowerCase();
+  } catch {
+    host = "";
+  }
+  try {
+    const catalog = await loadCatalog(options);
+    const warning = [configWarning, catalog.warning].filter((item): item is string => Boolean(item)).join("；");
+    return {
+      payload: catalog.payload,
+      mode,
+      catalogUrl,
+      host,
+      stale: catalog.warning !== null,
+      ...(warning ? { warning } : {}),
+    };
+  } catch (caught) {
+    const message = [configWarning, errorMessage(caught)].filter((item): item is string => Boolean(item)).join("；");
+    return { payload: null, mode, catalogUrl, host, stale: false, warning: message };
+  }
+}
+
 async function loadApiRelease(
   app: TvAppDefinition,
-  options: TvReleaseResolverOptions
+  options: TvReleaseResolverOptions,
 ): Promise<{ payload: unknown; warning: string | null }> {
   const apiBase = resolveApiBase(options.apiBase);
-  const url = app.releaseTagPattern
-    ? releasesListApiUrl(app, apiBase)
-    : releasesApiUrl(app, apiBase);
+  const url = app.releaseTagPattern ? releasesListApiUrl(app, apiBase) : releasesApiUrl(app, apiBase);
   const cachePath = path.join(options.cacheDir, "api-release-cache.json");
   const cache = (await readJsonAtomic(cachePath, {})) as Record<string, unknown>;
   const cached = asCacheEntry(cache[url]);
@@ -269,7 +352,8 @@ async function loadApiRelease(
   try {
     response = await fetchRaw(url, options, headers);
   } catch (error) {
-    if (cached) return { payload: cached.payload, warning: "GitHub API 请求失败，使用磁盘旧缓存: " + errorMessage(error) };
+    if (cached)
+      return { payload: cached.payload, warning: "GitHub API 请求失败，使用磁盘旧缓存: " + errorMessage(error) };
     throw error;
   }
 
@@ -285,7 +369,8 @@ async function loadApiRelease(
   if ((response.status === 403 || response.status === 429) && remaining === "0") {
     const resetRaw = response.headers.get("x-ratelimit-reset");
     const resetSeconds = resetRaw ? Number(resetRaw) : 0;
-    const resetText = resetSeconds > 0 ? new Date(resetSeconds * 1000).toLocaleString("zh-CN", { hour12: false }) : "稍后";
+    const resetText =
+      resetSeconds > 0 ? new Date(resetSeconds * 1000).toLocaleString("zh-CN", { hour12: false }) : "稍后";
     const message = "GitHub API 请求受限（HTTP " + response.status + "），预计 " + resetText + " 恢复";
     if (cached) return { payload: cached.payload, warning: message + "，已使用磁盘旧缓存" };
     throw new Error(message);
@@ -296,7 +381,7 @@ async function loadApiRelease(
   const entry: CacheEntry = {
     etag: response.headers.get("etag"),
     fetchedAt: Date.now(),
-    payload
+    payload,
   };
   cache[url] = entry;
   await writeJsonAtomic(cachePath, cache);
@@ -315,7 +400,7 @@ function resolveEnvRelease(app: TvAppDefinition, variant: TvAppVariant): TvRelea
       error: release ? null : releaseJsonEnvName(app) + " 缺少 apkUrl（或 variant 不匹配）",
       source: "env",
       warnings: [],
-      mirrors: []
+      mirrors: [],
     };
   } catch (caught) {
     return {
@@ -323,7 +408,7 @@ function resolveEnvRelease(app: TvAppDefinition, variant: TvAppVariant): TvRelea
       error: "读取 " + releaseJsonEnvName(app) + " 失败: " + errorMessage(caught),
       source: "env",
       warnings: [],
-      mirrors: []
+      mirrors: [],
     };
   }
 }
@@ -332,7 +417,7 @@ function resolveEnvRelease(app: TvAppDefinition, variant: TvAppVariant): TvRelea
 export async function resolveTvAppRelease(
   app: TvAppDefinition,
   variant: TvAppVariant,
-  options: TvReleaseResolverOptions
+  options: TvReleaseResolverOptions,
 ): Promise<TvReleaseResolution> {
   const envRelease = resolveEnvRelease(app, variant);
   if (envRelease) return envRelease;
@@ -354,6 +439,12 @@ export async function resolveTvAppRelease(
     }
   } catch (caught) {
     warnings.push(errorMessage(caught));
+  }
+
+  // 外部目录应用通常没有 repo：绝不能再拼 GitHub API 地址，直接给出明确错误。
+  if (!app.repo) {
+    const message = "自定义目录未提供该应用的可用安装包资产";
+    return { release: null, error: message, source: null, warnings, mirrors };
   }
 
   let apiError: string | null = null;
@@ -388,12 +479,12 @@ export async function resolveTvAppRelease(
         sizeBytes: 0,
         sha256: null,
         publishedAt: null,
-        channel: "mirror"
+        channel: "mirror",
       },
       error: apiError,
       source: "aerial-fallback",
       warnings,
-      mirrors
+      mirrors,
     };
   }
 
