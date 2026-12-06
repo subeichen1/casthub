@@ -149,7 +149,10 @@ function createHarness() {
     store,
     broadcasts,
     mediaRoot,
-    filePath: (name) => fs.realpathSync(path.join(mediaRoot, name)),
+    // 必须用 realpathSync.native：生产侧 resolveWithinReal 走 fsp.realpath（Win32 语义，
+    // 会规范化盘符/目录名大小写），而 JS 版 realpathSync 保留调用方大小写，
+    // 在 C:\WINDOWS\Temp 一类路径下两者不一致会导致历史记录查不到（CI windows-latest 即如此）。
+    filePath: (name) => fs.realpathSync.native(path.join(mediaRoot, name)),
     dispose: () => fs.rmSync(mediaRoot, { recursive: true, force: true }),
   };
 }
