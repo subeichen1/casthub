@@ -119,6 +119,9 @@ fi
 log '编译 TypeScript ...'
 npm run build
 
+log '裁剪开发依赖 ...'
+npm prune --omit=dev --no-audit --no-fund
+
 CONFIG_PATH="$INSTALL_DIR/config.json"
 CONFIG_TMP="${CONFIG_PATH}.tmp.$$"
 CONFIG_WRITTEN=0
