@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-06
+
 ### 新增与改进
 
 - 媒体缓存（去字幕/音轨重封装副本）新增默认 10 GiB LRU 总容量上限、2 小时活跃访问保护与 `ffmpeg` 写入前磁盘剩余空间预检（支持 `CASTHUB_EMBEDDED_CACHE_MAX_BYTES` / `CASTHUB_EMBEDDED_CACHE_MIN_FREE_BYTES`）。
@@ -14,6 +16,7 @@
 - 桌面自动更新优先读取本地缓存目录 `catalog-cache.json` 中的动态镜像并回退内置镜像；Windows 安装脚本 `scripts/install.ps1` 新增可选 `-Mirror` 参数（仅加速 `.exe` 下载，`checksums.txt` 始终只从 GitHub 官方获取）。
 - 媒体库 `/api/files` 新增有界递归关键字搜索（`?q=`）与控制台实时搜索框（支持防抖、多关键词、子目录路径展示与上限截断提示）。
 - 新增官方 `Dockerfile`、`docker-compose.yml` 与 `.dockerignore`（多阶段构建、内置 `ffmpeg`、`host` 网络支持 SSDP 自动发现，面向 Linux / NAS 部署）。
+- 新增音轨选择功能：`getAudioTracks` 媒体探测接口、投屏与队列的 `audioTrack` 参数，支持 APP 与 DLNA 在投屏前指定音轨。
 
 ### 修复
 
@@ -32,10 +35,6 @@
 - 同步 `SECURITY.md` 与 `PROTOCOL.md` 到实际实现，包括 challenge + PBKDF2 proof 电视配对、无 `Origin` 客户端的令牌校验、`5 MiB × 3` 日志轮转、桌面更新线路与缓存清理，以及完整的控制台消息与电视助手协议。
 - 新增本 `CHANGELOG.md`，并在 `README.md` 的文档索引中补充 `SECURITY.md` 与 `CHANGELOG.md` 链接。
 - 删除阶段性内部验收文档，清理 `docs/` 下的旧测试日志，并对保留文档中的开发机路径、主机名等隐私信息进行匿名化处理。
-
-### 开发中
-
-- 音轨选择功能（`getAudioTracks`、`audioTrack` 投屏/队列参数、APP 与 DLNA 音轨切换）正在开发，尚未随正式版本发布，待后续版本确认。
 
 ## [0.3.6] - 2026-12-04
 
@@ -164,7 +163,8 @@
 - DLNA 设备发现与控制、`config.json` 配置、Electron 便携版。
 - 仓库清理与安全审查、MIT LICENSE、GitHub Actions CI 与发布流程。
 
-[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.3.6...HEAD
+[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.3.7...HEAD
+[0.3.7]: https://github.com/subeichen1/casthub/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/subeichen1/casthub/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/subeichen1/casthub/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/subeichen1/casthub/compare/v0.3.3...v0.3.4
