@@ -1,0 +1,491 @@
+// 投屏协调器单元测试：内存 mock 注入 devices/dlna/history，不启动服务、不访问网络。
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import { createRequire } from "node:module";
+import * as os from "node:os";
+import * as path from "node:path";
+import test from "node:test";
+
+const require = createRequire(import.meta.url);
+const {
+  createCastCoordinator,
+  isCastControlAction,
+  resolveCastStartTimeoutMs,
+  DEFAULT_CAST_START_TIMEOUT_MS,
+  MIN_CAST_START_TIMEOUT_MS,
+  MAX_CAST_START_TIMEOUT_MS,
+} = require("../dist/cast-coordinator.js");
+const { ConsoleActionError } = require("../dist/console-errors.js");
+const { HistoryRecorder } = require("../dist/history.js");
+
+const BASE_URL = "http://192.168.1.10:3210";
+const SIGNING_KEY = Buffer.from("casthub-test-signing-key-0123456789", "utf8");
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function createMemoryStore() {
+  const rows = new Map();
+  return {
+    upsert(entry) {
+      rows.set(entry.path, { ...entry });
+    },
+    get(filePath) {
+      const row = rows.get(filePath);
+      return row ? { ...row } : null;
+    },
+    list(limit = 200) {
+      return Array.from(rows.values())
+        .slice(0, limit)
+        .map((row) => ({ ...row }));
+    },
+    remove(filePath) {
+      return rows.delete(filePath);
+    },
+    close() {},
+  };
+}
+
+function createDevicesMock() {
+  const online = new Set();
+  const controlCalls = [];
+  const playCalls = [];
+  return {
+    online,
+    controlCalls,
+    playCalls,
+    onDevicesChanged: null,
+    onTvStatus: null,
+    onDeviceError: null,
+    has: (deviceId) => online.has(deviceId),
+    list: () => [],
+    control: (deviceId, action, positionMs) => {
+      controlCalls.push({ deviceId, action, positionMs });
+      return true;
+    },
+    sendPlay: (deviceId, url, title) => {
+      playCalls.push({ deviceId, url, title });
+      return true;
+    },
+  };
+}
+
+function createDlnaMock() {
+  const online = new Set();
+  const playCalls = [];
+  const controlCalls = [];
+  let playImpl = async () => {};
+  let controlImpl = async () => true;
+  return {
+    online,
+    playCalls,
+    controlCalls,
+    onDevicesChanged: null,
+    onTvStatus: null,
+    onDeviceError: null,
+    onDeviceRemoved: null,
+    onPlaybackEnded: null,
+    has: (deviceId) => online.has(deviceId),
+    list: () => [],
+    play: (...args) => {
+      playCalls.push({ args });
+      return playImpl(...args);
+    },
+    control: (deviceId, action, positionMs, value) => {
+      controlCalls.push({ deviceId, action, positionMs, value });
+      return controlImpl(deviceId, action, positionMs, value);
+    },
+    setPlayImpl(fn) {
+      playImpl = fn;
+    },
+    setControlImpl(fn) {
+      controlImpl = fn;
+    },
+    stopCalls: () => controlCalls.filter((call) => call.action === "stop").length,
+  };
+}
+
+function createHarness() {
+  const mediaRoot = fs.mkdtempSync(path.join(os.tmpdir(), "casthub-coord-"));
+  fs.writeFileSync(path.join(mediaRoot, "a.mp4"), "");
+  fs.writeFileSync(path.join(mediaRoot, "b.mp4"), "");
+  fs.mkdirSync(path.join(mediaRoot, "folder"));
+  const store = createMemoryStore();
+  const history = new HistoryRecorder(store);
+  const devices = createDevicesMock();
+  const dlna = createDlnaMock();
+  const broadcasts = [];
+  const plannerCtx = {
+    mediaRoot,
+    realMediaRoot: mediaRoot,
+    publicBaseUrl: BASE_URL,
+    mediaSigningKey: SIGNING_KEY,
+    embeddedCacheDir: path.join(mediaRoot, ".embedded-cache"),
+  };
+  const coordinator = createCastCoordinator({
+    devices,
+    dlna,
+    history,
+    mediaRoot,
+    realMediaRoot: mediaRoot,
+    plannerCtx,
+    publicBaseUrl: BASE_URL,
+    mediaSigningKey: SIGNING_KEY,
+    historyRelPath: (filePath) => {
+      const rel = path.relative(mediaRoot, filePath).split(path.sep).join("/");
+      return rel && !rel.startsWith("..") ? rel : null;
+    },
+    emit: {
+      broadcast: (payload) => broadcasts.push(payload),
+      broadcastDevices: () => broadcasts.push({ type: "devices" }),
+      broadcastHistory: () => broadcasts.push({ type: "history" }),
+    },
+  });
+  return {
+    coordinator,
+    devices,
+    dlna,
+    history,
+    store,
+    broadcasts,
+    mediaRoot,
+    filePath: (name) => fs.realpathSync(path.join(mediaRoot, name)),
+    dispose: () => fs.rmSync(mediaRoot, { recursive: true, force: true }),
+  };
+}
+
+function seedResumePoint(harness, name, positionMs, durationMs) {
+  harness.store.upsert({
+    path: harness.filePath(name),
+    name,
+    positionMs,
+    durationMs,
+    updatedAt: 0,
+    playCount: 1,
+    lastDeviceId: "seed",
+  });
+}
+
+async function captureTimeouts(run) {
+  const original = globalThis.setTimeout;
+  const captured = [];
+  globalThis.setTimeout = (fn, ms) => {
+    captured.push({ fn, ms });
+    return { unref() {}, ref() {} };
+  };
+  try {
+    await run();
+  } finally {
+    globalThis.setTimeout = original;
+  }
+  return captured;
+}
+
+test("isCastControlAction：只接受已知控制指令", () => {
+  for (const action of ["pause", "resume", "stop", "seek", "volume"]) {
+    assert.equal(isCastControlAction(action), true);
+  }
+  for (const action of ["", "play", "STOP", "unknown"]) {
+    assert.equal(isCastControlAction(action), false);
+  }
+});
+
+test("resolveCastStartTimeoutMs：缺省、非法与上下界钳制", () => {
+  const original = process.env.CAST_START_TIMEOUT_MS;
+  try {
+    delete process.env.CAST_START_TIMEOUT_MS;
+    assert.equal(resolveCastStartTimeoutMs(), DEFAULT_CAST_START_TIMEOUT_MS);
+    process.env.CAST_START_TIMEOUT_MS = "abc";
+    assert.equal(resolveCastStartTimeoutMs(), DEFAULT_CAST_START_TIMEOUT_MS);
+    process.env.CAST_START_TIMEOUT_MS = "1";
+    assert.equal(resolveCastStartTimeoutMs(), MIN_CAST_START_TIMEOUT_MS);
+    process.env.CAST_START_TIMEOUT_MS = "999999";
+    assert.equal(resolveCastStartTimeoutMs(), MAX_CAST_START_TIMEOUT_MS);
+    process.env.CAST_START_TIMEOUT_MS = "30000";
+    assert.equal(resolveCastStartTimeoutMs(), 30000);
+  } finally {
+    if (original === undefined) delete process.env.CAST_START_TIMEOUT_MS;
+    else process.env.CAST_START_TIMEOUT_MS = original;
+  }
+});
+
+test("bind：同步挂载 devices 3 个与 dlna 5 个回调", () => {
+  const harness = createHarness();
+  try {
+    harness.coordinator.bind();
+    const handlers = [
+      harness.devices.onDevicesChanged,
+      harness.devices.onTvStatus,
+      harness.devices.onDeviceError,
+      harness.dlna.onDevicesChanged,
+      harness.dlna.onTvStatus,
+      harness.dlna.onDeviceError,
+      harness.dlna.onDeviceRemoved,
+      harness.dlna.onPlaybackEnded,
+    ];
+    assert.equal(handlers.filter((handler) => typeof handler === "function").length, 8);
+    harness.dlna.onTvStatus("d1", { state: "playing", positionMs: 1000, durationMs: 2000 });
+    assert.ok(harness.broadcasts.some((payload) => payload.type === "tvStatus" && payload.deviceId === "d1"));
+    harness.dlna.onDeviceError("d1", "设备离线");
+    assert.ok(harness.broadcasts.some((payload) => payload.type === "error" && payload.message === "设备离线"));
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("castEpoch：旧投屏异步返回后静默放弃，不覆盖新投屏", async () => {
+  const harness = createHarness();
+  try {
+    harness.dlna.online.add("d1");
+    let gateResolve;
+    const gate = new Promise((resolve) => {
+      gateResolve = resolve;
+    });
+    let call = 0;
+    harness.dlna.setPlayImpl(async () => {
+      call += 1;
+      if (call === 1) await gate;
+    });
+    const first = harness.coordinator.castToDevice("d1", "a.mp4", { resume: false, subtitleMode: "off" });
+    await sleep(30);
+    const second = await harness.coordinator.castToDevice("d1", "b.mp4", { resume: false, subtitleMode: "off" });
+    gateResolve();
+    const firstResult = await first;
+    assert.equal(firstResult, null);
+    assert.equal(second.actualRelPath, "b.mp4");
+    assert.equal(harness.history.getActiveView("d1").title, "b.mp4");
+    assert.equal(harness.dlna.stopCalls(), 0);
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("pendingSeeks：playing 只消费一次并立即删除", async () => {
+  const harness = createHarness();
+  try {
+    harness.devices.online.add("app1");
+    seedResumePoint(harness, "a.mp4", 60_000, 600_000);
+    const result = await harness.coordinator.castToDevice("app1", "a.mp4", { subtitleMode: "off" });
+    assert.equal(result.resumePositionMs, 60_000);
+    harness.coordinator.handleTvStatus("app1", { state: "playing", positionMs: 0, durationMs: 600_000 });
+    harness.coordinator.handleTvStatus("app1", { state: "playing", positionMs: 1000, durationMs: 600_000 });
+    const seeks = harness.devices.controlCalls.filter((call) => call.action === "seek");
+    assert.equal(seeks.length, 1);
+    assert.equal(seeks[0].positionMs, 60_000);
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("pendingSeeks：stop 控制立即清除未消费的续播定位", async () => {
+  const harness = createHarness();
+  try {
+    harness.devices.online.add("app1");
+    seedResumePoint(harness, "a.mp4", 60_000, 600_000);
+    await harness.coordinator.castToDevice("app1", "a.mp4", { subtitleMode: "off" });
+    await harness.coordinator.control("app1", "stop");
+    harness.coordinator.handleTvStatus("app1", { state: "playing", positionMs: 0, durationMs: 600_000 });
+    assert.equal(harness.devices.controlCalls.filter((call) => call.action === "seek").length, 0);
+    assert.equal(harness.history.getActiveView("app1"), null);
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("armCastStartTimeout：超时后停止回放并提示", async () => {
+  const harness = createHarness();
+  const original = process.env.CAST_START_TIMEOUT_MS;
+  try {
+    harness.devices.online.add("app1");
+    process.env.CAST_START_TIMEOUT_MS = "1";
+    const captured = await captureTimeouts(async () => {
+      await harness.coordinator.castToDevice("app1", "a.mp4", { resume: false, subtitleMode: "off" });
+    });
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].ms, MIN_CAST_START_TIMEOUT_MS);
+    assert.equal(harness.history.getActiveView("app1").title, "a.mp4");
+    captured[0].fn();
+    assert.equal(harness.history.getActiveView("app1"), null);
+    assert.equal(harness.devices.controlCalls.filter((call) => call.action === "stop").length, 1);
+    assert.ok(
+      harness.broadcasts.some(
+        (payload) =>
+          payload.type === "error" && payload.message === "投屏启动超时（电视未在 5 秒内开始播放），已自动结束本次投屏",
+      ),
+    );
+  } finally {
+    if (original === undefined) delete process.env.CAST_START_TIMEOUT_MS;
+    else process.env.CAST_START_TIMEOUT_MS = original;
+    harness.dispose();
+  }
+});
+
+test("armCastStartTimeout：及时进入 playing 后不再误触发", async () => {
+  const harness = createHarness();
+  const original = process.env.CAST_START_TIMEOUT_MS;
+  try {
+    harness.devices.online.add("app1");
+    process.env.CAST_START_TIMEOUT_MS = "1";
+    const captured = await captureTimeouts(async () => {
+      await harness.coordinator.castToDevice("app1", "a.mp4", { resume: false, subtitleMode: "off" });
+    });
+    assert.equal(captured.length, 1);
+    harness.coordinator.handleTvStatus("app1", { state: "playing", positionMs: 1000, durationMs: 600_000 });
+    const stopsBefore = harness.devices.controlCalls.filter((call) => call.action === "stop").length;
+    captured[0].fn();
+    assert.equal(harness.devices.controlCalls.filter((call) => call.action === "stop").length, stopsBefore);
+    assert.equal(harness.history.getActiveView("app1").title, "a.mp4");
+  } finally {
+    if (original === undefined) delete process.env.CAST_START_TIMEOUT_MS;
+    else process.env.CAST_START_TIMEOUT_MS = original;
+    harness.dispose();
+  }
+});
+
+test("cleanupDeviceState：清理定时器、挂起 seek 与队列", async () => {
+  const harness = createHarness();
+  try {
+    harness.dlna.online.add("d1");
+    await harness.coordinator.queueAdd("d1", { path: "a.mp4", subtitleMode: "off" });
+    await harness.coordinator.queueAdd("d1", { path: "b.mp4", subtitleMode: "off" });
+    assert.equal(harness.coordinator.listQueues()[0].items.length, 2);
+    harness.coordinator.cleanupDeviceState("d1");
+    assert.deepEqual(harness.coordinator.listQueues(), []);
+    assert.equal(harness.history.getActiveView("d1"), null);
+    assert.equal(harness.broadcasts.filter((payload) => payload.type === "devices").length > 0, true);
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("onPlaybackEnded：驱动队列自动连播下一项", async () => {
+  const original = process.env.DLNA_AUTO_NEXT_DELAY_MS;
+  process.env.DLNA_AUTO_NEXT_DELAY_MS = "1";
+  const harness = createHarness();
+  try {
+    harness.coordinator.bind();
+    harness.dlna.online.add("d1");
+    await harness.coordinator.queueAdd("d1", { path: "a.mp4", subtitleMode: "off" });
+    harness.coordinator.handleTvStatus("d1", { state: "playing", positionMs: 0, durationMs: 1000 });
+    await harness.coordinator.queueAdd("d1", { path: "b.mp4", subtitleMode: "off" });
+    harness.dlna.onPlaybackEnded("d1");
+    await sleep(120);
+    assert.equal(harness.dlna.playCalls.length, 2);
+    assert.equal(harness.dlna.playCalls[1].args[2], "b.mp4");
+    assert.equal(harness.coordinator.listQueues()[0].currentIndex, 1);
+  } finally {
+    if (original === undefined) delete process.env.DLNA_AUTO_NEXT_DELAY_MS;
+    else process.env.DLNA_AUTO_NEXT_DELAY_MS = original;
+    harness.dispose();
+  }
+});
+
+test("实例隔离：两个协调器状态互不串扰", async () => {
+  const one = createHarness();
+  const two = createHarness();
+  try {
+    one.devices.online.add("app1");
+    await one.coordinator.castToDevice("app1", "a.mp4", { subtitleMode: "off" });
+    assert.equal(one.history.getActiveView("app1").title, "a.mp4");
+    assert.equal(two.history.getActiveView("app1"), null);
+    assert.deepEqual(two.coordinator.listQueues(), []);
+    two.coordinator.handleTvStatus("app1", { state: "playing", positionMs: 0, durationMs: 1000 });
+    assert.equal(two.devices.controlCalls.length, 0);
+  } finally {
+    one.dispose();
+    two.dispose();
+  }
+});
+
+test("cast：参数与路径错误文案保持不变", async () => {
+  const harness = createHarness();
+  try {
+    harness.devices.online.add("app1");
+    const notify = () => {};
+    await assert.rejects(
+      () => harness.coordinator.castToDevice("app1", "../evil.mp4", { subtitleMode: "off" }),
+      (error) => error instanceof ConsoleActionError && error.message === "路径非法",
+    );
+    // 与重构前一致：resolveWithinReal 先做 realpath，不存在的文件同样按“路径非法”拦截。
+    await assert.rejects(
+      () => harness.coordinator.castToDevice("app1", "missing.mp4", { subtitleMode: "off" }),
+      (error) => error instanceof ConsoleActionError && error.message === "路径非法",
+    );
+    await assert.rejects(
+      () => harness.coordinator.castToDevice("app1", "folder", { subtitleMode: "off" }),
+      (error) => error instanceof ConsoleActionError && error.message === "只能投屏文件",
+    );
+    await assert.rejects(
+      () => harness.coordinator.castToDevice("ghost", "a.mp4", { subtitleMode: "off" }),
+      (error) => error instanceof ConsoleActionError && error.message === "设备不存在",
+    );
+    await assert.rejects(
+      () => harness.coordinator.cast("app1", { path: "a.mp4", subtitleMode: "bogus" }, notify),
+      (error) => error instanceof ConsoleActionError && error.message === "未知字幕模式",
+    );
+    await assert.rejects(
+      () => harness.coordinator.cast("app1", { path: "a.mp4", subtitleTrack: "bogus" }, notify),
+      (error) => error instanceof ConsoleActionError && error.message === "字幕轨标识非法",
+    );
+    await assert.rejects(
+      () => harness.coordinator.cast("app1", { path: "a.mp4", audioTrack: "bogus" }, notify),
+      (error) => error instanceof ConsoleActionError && error.message === "音轨标识非法",
+    );
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("control：音量与未知设备文案保持不变", async () => {
+  const harness = createHarness();
+  try {
+    harness.devices.online.add("app1");
+    harness.dlna.online.add("d1");
+    await assert.rejects(
+      () => harness.coordinator.control("app1", "volume", undefined, 10),
+      (error) => error instanceof ConsoleActionError && error.message === "casthub 设备不支持音量控制",
+    );
+    await assert.rejects(
+      () => harness.coordinator.control("ghost", "stop"),
+      (error) => error instanceof ConsoleActionError && error.message === "设备不存在",
+    );
+    harness.dlna.setControlImpl(async () => {
+      throw new Error("boom");
+    });
+    const originalError = console.error;
+    const logged = [];
+    console.error = (...args) => logged.push(args);
+    try {
+      await assert.rejects(
+        () => harness.coordinator.control("d1", "volume", undefined, 10),
+        (error) => error instanceof ConsoleActionError && error.message === "音量控制失败（设备可能不支持）",
+      );
+    } finally {
+      console.error = originalError;
+    }
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0][0], "[console-ws] 音量控制失败:");
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("queueAdd：字幕轨与音轨标识校验文案保持不变", async () => {
+  const harness = createHarness();
+  try {
+    harness.dlna.online.add("d1");
+    await assert.rejects(
+      () => harness.coordinator.queueAdd("d1", { path: "a.mp4", subtitleTrack: "bogus" }),
+      (error) => error instanceof ConsoleActionError && error.message === "字幕轨标识非法",
+    );
+    await assert.rejects(
+      () => harness.coordinator.queueAdd("d1", { path: "a.mp4", audioTrack: "bogus" }),
+      (error) => error instanceof ConsoleActionError && error.message === "音轨标识非法",
+    );
+    await assert.rejects(
+      () => harness.coordinator.queueAdd("d1", { path: "missing.mp4" }),
+      (error) => error instanceof ConsoleActionError && error.message === "文件不存在",
+    );
+  } finally {
+    harness.dispose();
+  }
+});
