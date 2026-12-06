@@ -3,7 +3,14 @@
 
 import tvAppsMeta from "./tv-apps-meta.json";
 
-export type TvAppId = "casthub" | "aerial" | "hongguo" | "tvbox";
+/** 内置应用 id（tv-apps-meta.json 里登记的 4 个）。 */
+export type BuiltInTvAppId = "casthub" | "aerial" | "hongguo" | "tvbox";
+
+/** 应用 id：除内置 4 个外，还允许外部目录带进来的第三方 id；用 string 保持既有字面量引用兼容。 */
+export type TvAppId = string;
+
+/** 应用来源：builtin 为内置目录，catalog 为外部目录合并进来的第三方应用。 */
+export type TvAppSource = "builtin" | "catalog";
 
 /** 同一个应用的不同发行变体（独立包名，可同时安装）。 */
 export interface TvAppVariant {
@@ -28,6 +35,8 @@ export interface TvAppVariant {
 
 export interface TvAppDefinition {
   id: TvAppId;
+  /** 来源：内置目录，或外部目录合并进来的第三方应用。 */
+  readonly source: TvAppSource;
   name: string;
   vendor: string;
   description: string;
@@ -44,6 +53,8 @@ export interface TvAppDefinition {
   variants: TvAppVariant[];
   /** 面板提示（第三方内容来源、合规等）。 */
   notice: string;
+  /** 外部目录合并时记录的共用包名（全部变体同包名才填）；内置应用由 tv-desktop 的 sharedPackageApp 计算。 */
+  readonly sharedPackage?: string;
 }
 
 export interface TvAppReleaseInfo {
@@ -58,7 +69,7 @@ export interface TvAppReleaseInfo {
   sizeBytes: number;
   sha256: string | null;
   publishedAt: string | null;
-  channel: "github" | "mirror" | "custom";
+  channel: "github" | "catalog" | "mirror" | "custom";
 }
 
 interface TvAppMetaEntry {
@@ -76,6 +87,7 @@ function appMeta(id: TvAppId): Pick<TvAppDefinition, "repo" | "releaseTagPattern
 
 const CASTHUB: TvAppDefinition = {
   id: "casthub",
+  source: "builtin",
   name: "CastHub TV",
   vendor: "CastHub 官方",
   description: "CastHub 官方 Android TV 接收端，安装后用电视上显示的地址与 8 位配对码连接电脑投屏（不接管桌面）。",
@@ -92,14 +104,16 @@ const CASTHUB: TvAppDefinition = {
       activity: "io.casthub.tv/.MainActivity",
       minSdk: 23,
       autoPriority: 100,
-      assetName: "CastHub-TV.apk"
-    }
+      assetName: "CastHub-TV.apk",
+    },
   ],
-  notice: "CastHub TV 是 CastHub 官方电视接收端，安装包随 CastHub Releases 发布；安装后按电视上显示的地址与 8 位配对码连接电脑。建议电视端与 PC 端保持同一版本。"
+  notice:
+    "CastHub TV 是 CastHub 官方电视接收端，安装包随 CastHub Releases 发布；安装后按电视上显示的地址与 8 位配对码连接电脑。建议电视端与 PC 端保持同一版本。",
 };
 
 const AERIAL: TvAppDefinition = {
   id: "aerial",
+  source: "builtin",
   name: "Aerial 极简桌面",
   vendor: "pengchujin/aerial-tv",
   description: "把电视桌面换成 Apple TV 风格的极简桌面（会接管 Home 键）。",
@@ -116,14 +130,15 @@ const AERIAL: TvAppDefinition = {
       activity: "app.orchard.tv/.MainActivity",
       minSdk: 21,
       autoPriority: 100,
-      assetName: "aerial-standard.apk"
-    }
+      assetName: "aerial-standard.apk",
+    },
   ],
-  notice: "Aerial 会接管电视的默认桌面与 Home 键，属于对电视系统的修改；安装前请确认可以用「还原原桌面」恢复。"
+  notice: "Aerial 会接管电视的默认桌面与 Home 键，属于对电视系统的修改；安装前请确认可以用「还原原桌面」恢复。",
 };
 
 const HONGGUO: TvAppDefinition = {
   id: "hongguo",
+  source: "builtin",
   name: "红果短剧 TV",
   vendor: "aston314/hongguo-tv",
   description: "第三方短剧播放应用（不接管桌面，装完就是一个普通 App）。",
@@ -141,7 +156,7 @@ const HONGGUO: TvAppDefinition = {
       activity: "rocks.aston.hongguotv/.MainActivity",
       minSdk: 23,
       autoPriority: 100,
-      assetName: "hongguo-tv-{version}.apk"
+      assetName: "hongguo-tv-{version}.apk",
     },
     {
       id: "mpv",
@@ -152,7 +167,7 @@ const HONGGUO: TvAppDefinition = {
       minSdk: 23,
       // 包体大得多、解码路径不同，只在用户手选时用，自动匹配不选它。
       autoPriority: 80,
-      assetName: "hongguo-tv-mpv-{version}.apk"
+      assetName: "hongguo-tv-mpv-{version}.apk",
     },
     {
       id: "android5",
@@ -164,10 +179,10 @@ const HONGGUO: TvAppDefinition = {
       // 只给 Android 5.0/5.1（API 21-22）：标准版 minSdk 23，两者互斥。
       maxSdk: 22,
       autoPriority: 100,
-      assetName: "hongguo-tv-android5-{version}.apk"
-    }
+      assetName: "hongguo-tv-android5-{version}.apk",
+    },
   ],
-  notice: "红果短剧是第三方内容应用，CastHub 只负责下载官方安装包并用 adb 安装，不对内容来源与合规性负责。"
+  notice: "红果短剧是第三方内容应用，CastHub 只负责下载官方安装包并用 adb 安装，不对内容来源与合规性负责。",
 };
 
 /**
@@ -176,6 +191,7 @@ const HONGGUO: TvAppDefinition = {
  */
 const TVBOX: TvAppDefinition = {
   id: "tvbox",
+  source: "builtin",
   name: "TVBox（TVBoxOSC）",
   vendor: "j4Uq/TVBoxOSC",
   description: "第三方影视聚合客户端（不接管桌面，装完是一个普通 App），源地址需要自己配置。",
@@ -193,7 +209,7 @@ const TVBOX: TvAppDefinition = {
       minSdk: 19,
       // 双架构兜底：设备架构读不出来或专版不适用时选它。
       autoPriority: 100,
-      assetName: "TVBox_q215613905_{version}-java.apk"
+      assetName: "TVBox_q215613905_{version}-java.apk",
     },
     {
       id: "java32",
@@ -205,7 +221,7 @@ const TVBOX: TvAppDefinition = {
       abis: ["armeabi-v7a", "armeabi"],
       // 32 位专版：设备只有 32 位 ABI 时优先，包体更小、不会因缺 arm64 库闪退。
       autoPriority: 105,
-      assetName: "TVBox_q215613905_{version}-java32.apk"
+      assetName: "TVBox_q215613905_{version}-java32.apk",
     },
     {
       id: "java64",
@@ -217,7 +233,7 @@ const TVBOX: TvAppDefinition = {
       abis: ["arm64-v8a", "x86_64"],
       // 64 位专版：设备带 64 位 ABI 时优先。
       autoPriority: 105,
-      assetName: "TVBox_q215613905_{version}-java64.apk"
+      assetName: "TVBox_q215613905_{version}-java64.apk",
     },
     {
       id: "python",
@@ -227,7 +243,7 @@ const TVBOX: TvAppDefinition = {
       activity: "com.github.tvbox.osc.jun/com.github.tvbox.osc.ui.activity.HomeActivity",
       minSdk: 19,
       autoPriority: 90,
-      assetName: "TVBox_q215613905_{version}-python.apk"
+      assetName: "TVBox_q215613905_{version}-python.apk",
     },
     {
       id: "python32",
@@ -238,7 +254,7 @@ const TVBOX: TvAppDefinition = {
       minSdk: 19,
       abis: ["armeabi-v7a", "armeabi"],
       autoPriority: 95,
-      assetName: "TVBox_q215613905_{version}-python32.apk"
+      assetName: "TVBox_q215613905_{version}-python32.apk",
     },
     {
       id: "python64",
@@ -249,22 +265,26 @@ const TVBOX: TvAppDefinition = {
       minSdk: 21,
       abis: ["arm64-v8a", "x86_64"],
       autoPriority: 95,
-      assetName: "TVBox_q215613905_{version}-python64.apk"
-    }
+      assetName: "TVBox_q215613905_{version}-python64.apk",
+    },
   ],
   notice:
-    "TVBox 是第三方影视聚合客户端，CastHub 只负责下载官方构建并用 adb 安装，不对内容来源与合规性负责；源地址需要自己在应用里配置。六个变体共用同一个包名 com.github.tvbox.osc.jun，同一台电视只能装一个，换版本请先卸载。"
+    "TVBox 是第三方影视聚合客户端，CastHub 只负责下载官方构建并用 adb 安装，不对内容来源与合规性负责；源地址需要自己在应用里配置。六个变体共用同一个包名 com.github.tvbox.osc.jun，同一台电视只能装一个，换版本请先卸载。",
 };
 
 export const TV_APPS: readonly TvAppDefinition[] = [CASTHUB, AERIAL, HONGGUO, TVBOX];
 
-export function findTvApp(appId: string | null | undefined): TvAppDefinition | null {
+/** 按 id 查应用；传入 apps 时在给定列表（含外部目录合并结果）里查，不传时与旧行为一致。 */
+export function findTvApp(
+  appId: string | null | undefined,
+  apps: readonly TvAppDefinition[] = TV_APPS,
+): TvAppDefinition | null {
   if (!appId) return null;
-  return TV_APPS.find((app) => app.id === appId) ?? null;
+  return apps.find((app) => app.id === appId) ?? null;
 }
 
 export function findTvVariant(app: TvAppDefinition, variantId: string | null | undefined): TvAppVariant | null {
-  const wanted = variantId && variantId.trim() ? variantId.trim() : app.defaultVariant;
+  const wanted = variantId?.trim() ? variantId.trim() : app.defaultVariant;
   return app.variants.find((variant) => variant.id === wanted) ?? null;
 }
 
@@ -289,7 +309,7 @@ function parseSha256Digest(digest: unknown): string | null {
 export function parseAppRelease(
   app: TvAppDefinition,
   variant: TvAppVariant,
-  payload: unknown
+  payload: unknown,
 ): TvAppReleaseInfo | null {
   if (!payload || typeof payload !== "object") return null;
   const data = payload as Record<string, unknown>;
@@ -297,6 +317,24 @@ export function parseAppRelease(
   const version = versionFromTag(tag) || versionFromTag(typeof data.name === "string" ? data.name : "");
   const expected = resolveAssetName(variant, version);
   const assets = Array.isArray(data.assets) ? data.assets : [];
+  const external = app.source === "catalog";
+  // 外部目录的简写配置（assetName 留空）只在目录恰好有 1 个 HTTPS APK 时命中，绝不盲猜。
+  const pickAnyApk = external && !variant.assetName.trim();
+  if (pickAnyApk) {
+    const apkAssets: Record<string, unknown>[] = [];
+    for (const item of assets) {
+      if (!item || typeof item !== "object") continue;
+      const asset = item as Record<string, unknown>;
+      const name = typeof asset.name === "string" ? asset.name : "";
+      if (!/\.apk$/i.test(name)) continue;
+      const url = typeof asset.browser_download_url === "string" ? asset.browser_download_url : "";
+      if (!/^https:\/\//i.test(url)) continue;
+      apkAssets.push(asset);
+    }
+    if (apkAssets.length !== 1) return null;
+    const only = apkAssets[0];
+    return buildRelease(app, variant, data, tag, version, typeof only.name === "string" ? only.name : "", only);
+  }
   for (const item of assets) {
     if (!item || typeof item !== "object") continue;
     const asset = item as Record<string, unknown>;
@@ -308,28 +346,56 @@ export function parseAppRelease(
     if (!matches) continue;
     const url = typeof asset.browser_download_url === "string" ? asset.browser_download_url : "";
     if (!/^https:\/\//i.test(url)) continue;
-    return {
-      appId: app.id,
-      variantId: variant.id,
-      packageName: variant.packageName,
-      tag: tag || "latest",
-      version,
-      apkName: name,
-      apkUrl: url,
-      sizeBytes: typeof asset.size === "number" ? asset.size : 0,
-      sha256: parseSha256Digest(asset.digest),
-      publishedAt: typeof data.published_at === "string" ? data.published_at : null,
-      channel: "github"
-    };
+    return buildRelease(app, variant, data, tag, version, name, asset);
   }
   return null;
+}
+
+/** GitHub 下载域名：非这些域名（或没有 repo）时，外部目录的下载通道标记为 catalog。 */
+const GITHUB_RELEASE_HOSTS = ["github.com", "objects.githubusercontent.com", "raw.githubusercontent.com"];
+
+function releaseHost(apkUrl: string): string {
+  try {
+    return new URL(apkUrl).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/** 组装发布信息；channel 只在内置应用上保持 github，外部目录的非 GitHub 资产标记 catalog。 */
+function buildRelease(
+  app: TvAppDefinition,
+  variant: TvAppVariant,
+  data: Record<string, unknown>,
+  tag: string,
+  version: string,
+  apkName: string,
+  asset: Record<string, unknown>,
+): TvAppReleaseInfo {
+  const url = typeof asset.browser_download_url === "string" ? asset.browser_download_url : "";
+  const host = releaseHost(url);
+  const githubAsset = app.repo !== "" && GITHUB_RELEASE_HOSTS.includes(host);
+  const channel = app.source !== "catalog" || githubAsset ? "github" : "catalog";
+  return {
+    appId: app.id,
+    variantId: variant.id,
+    packageName: variant.packageName,
+    tag: tag || "latest",
+    version,
+    apkName,
+    apkUrl: url,
+    sizeBytes: typeof asset.size === "number" ? asset.size : 0,
+    sha256: parseSha256Digest(asset.digest),
+    publishedAt: typeof data.published_at === "string" ? data.published_at : null,
+    channel,
+  };
 }
 
 /** 本地注入的发布信息（e2e / 内网离线安装），字段与 AERIAL_RELEASE_JSON 一致，可带 variant 限定。 */
 export function parseAppCustomRelease(
   app: TvAppDefinition,
   variant: TvAppVariant,
-  payload: unknown
+  payload: unknown,
 ): TvAppReleaseInfo | null {
   if (!payload || typeof payload !== "object") return null;
   const data = payload as Record<string, unknown>;
@@ -351,7 +417,7 @@ export function parseAppCustomRelease(
     sizeBytes: typeof data.sizeBytes === "number" ? data.sizeBytes : 0,
     sha256,
     publishedAt: typeof data.publishedAt === "string" ? data.publishedAt : null,
-    channel: "custom"
+    channel: "custom",
   };
 }
 
@@ -378,7 +444,7 @@ export function releasesListApiUrl(app: TvAppDefinition, apiBase: string = DEFAU
 export function releaseByTagApiUrl(
   app: TvAppDefinition,
   tag: string,
-  apiBase: string = DEFAULT_GITHUB_API_BASE
+  apiBase: string = DEFAULT_GITHUB_API_BASE,
 ): string {
   return normalizeApiBase(apiBase) + "/repos/" + app.repo + "/releases/tags/" + encodeURIComponent(tag);
 }
@@ -420,6 +486,8 @@ export function selectReleaseFromList(app: TvAppDefinition, payload: unknown): R
 }
 
 export function releaseDownloadUrl(app: TvAppDefinition, tag: string, assetName: string): string {
+  // 外部目录应用可能没有 GitHub 仓库，不能拼出 https://github.com//releases/... 这种坏 URL。
+  if (!app.repo) return "";
   return "https://github.com/" + app.repo + "/releases/download/" + encodeURIComponent(tag) + "/" + assetName;
 }
 
@@ -442,7 +510,7 @@ export function variantSummary(variant: TvAppVariant): {
     minSdk: variant.minSdk,
     maxSdk: typeof variant.maxSdk === "number" ? variant.maxSdk : null,
     abis: variant.abis ? [...variant.abis] : [],
-    autoPriority: variant.autoPriority ?? 100
+    autoPriority: variant.autoPriority ?? 100,
   };
 }
 /** 电视系统属性（adb shell getprop 的子集），用于自动匹配发行变体与判断安装方式。 */
@@ -499,7 +567,7 @@ export function parseDeviceProfile(input: string | Record<string, string>): TvDe
     model: firstProp(props, ["ro.product.model"]),
     device: firstProp(props, ["ro.product.device"]),
     sdkInt,
-    abis
+    abis,
   };
 }
 
@@ -541,7 +609,7 @@ function describeProfile(profile: TvDeviceProfile): string {
 export function matchVariantForDevice(
   app: TvAppDefinition,
   profile: TvDeviceProfile | null,
-  requestedVariantId?: string | null
+  requestedVariantId?: string | null,
 ): TvVariantMatch {
   const requested = (requestedVariantId ?? "").trim();
   if (requested && requested !== "auto") {
@@ -553,13 +621,13 @@ export function matchVariantForDevice(
     return { variant: fallbackVariant, source: "fallback", reason: "读不到电视系统属性，使用默认变体" };
   }
   const candidates = app.variants.filter(
-    (variant) => sdkCompatible(variant, profile.sdkInt) && abiCompatible(variant, profile.abis)
+    (variant) => sdkCompatible(variant, profile.sdkInt) && abiCompatible(variant, profile.abis),
   );
   if (candidates.length === 0) {
     return {
       variant: fallbackVariant,
       source: "fallback",
-      reason: "没有完全匹配的变体（" + describeProfile(profile) + "），使用默认变体"
+      reason: "没有完全匹配的变体（" + describeProfile(profile) + "），使用默认变体",
     };
   }
   // 设备主 ABI（abilist 第一项）匹配得越靠前越优先：同时带 arm64 与 armv7 的电视应装 64 位专版。
@@ -584,7 +652,6 @@ export function matchVariantForDevice(
   return {
     variant: chosen,
     source: "auto",
-    reason: describeProfile(profile) + " → " + chosen.name
+    reason: describeProfile(profile) + " → " + chosen.name,
   };
 }
-

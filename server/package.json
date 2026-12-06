@@ -31,7 +31,7 @@
     "e2e-tv-catalog": "node --import tsx scripts/e2e-tv-catalog.mjs",
     "e2e-tv-network": "node --import tsx scripts/e2e-tv-network.mjs",
     "test:updater": "node --test scripts/updater.test.mjs",
-    "test:unit": "node --test scripts/test-track-planner.mjs scripts/test-cast-coordinator.mjs",
+    "test:unit": "node --test scripts/test-track-planner.mjs scripts/test-cast-coordinator.mjs scripts/test-tv-catalog-schema.mjs",
     "perf": "node scripts/perf-smoke.mjs",
     "desktop": "electron .",
     "dist": "electron-builder --win portable"
