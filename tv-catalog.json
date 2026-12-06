@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-06T13:58:52.376Z",
+  "generatedAt": "2026-12-06T16:44:47.591Z",
   "mirrors": [],
   "apps": {
     "casthub": {
       "repo": "subeichen1/casthub",
-      "tag_name": "v0.4.1",
-      "published_at": "2026-12-06T13:56:35Z",
+      "tag_name": "v0.4.2",
+      "published_at": "2026-12-06T16:26:47Z",
       "assets": [
         {
           "name": "CastHub-TV.apk",
-          "browser_download_url": "https://github.com/subeichen1/casthub/releases/download/v0.4.1/CastHub-TV.apk",
-          "size": 1833334,
-          "digest": "sha256:93e914b34b810254e66eb5f5ceded232a33d334cd260ecdc015b56f5aa49658a"
+          "browser_download_url": "https://github.com/subeichen1/casthub/releases/download/v0.4.2/CastHub-TV.apk",
+          "size": 1833332,
+          "digest": "sha256:8ee82cf5bfdfb24016942fd67c73c584bfd600ec0f199058cce73ef4f92d5105"
         }
       ]
     },
