@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import WebSocket, { type RawData } from "ws";
-import type { DeviceView, TvState, TvStatusPayload } from "./types";
+import type { DeviceView, TvEndReason, TvState, TvStatusPayload } from "./types";
 
 const INITIAL_RECONNECT_MS = 1000;
 const MAX_RECONNECT_MS = 30000;
@@ -15,7 +15,38 @@ const MAX_TV_MESSAGE_BYTES = 256 * 1024;
 const MAX_ADDRESS_LENGTH = 2048;
 const MAX_DEVICE_NAME_LENGTH = 64;
 const MAX_DEVICE_STORE_BYTES = 512 * 1024;
+const MAX_APP_VERSION_LENGTH = 64;
+const MAX_CAPABILITIES = 16;
+const MAX_CAPABILITY_LENGTH = 32;
 export const PROTOCOL_VERSION = 1;
+
+const END_REASONS: readonly TvEndReason[] = ["natural", "manual", "error"];
+
+/** 握手自报版本号：只保留可打印字符并截断，避免把控制字符带进控制台与广播。 */
+function sanitizeAppVersion(value: string): string {
+  let clean = "";
+  for (const char of value.trim()) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code >= 0x20 && code !== 0x7f) clean += char;
+    if (clean.length >= MAX_APP_VERSION_LENGTH) break;
+  }
+  return clean.slice(0, MAX_APP_VERSION_LENGTH);
+}
+
+/** 握手自报能力标记：只接受合法标识符，去重、限数量与长度，非法项直接丢弃。 */
+function sanitizeCapabilities(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const token = item.trim();
+    if (!/^[A-Za-z0-9_.-]+$/.test(token) || token.length > MAX_CAPABILITY_LENGTH) continue;
+    if (result.includes(token)) continue;
+    result.push(token);
+    if (result.length >= MAX_CAPABILITIES) break;
+  }
+  return result;
+}
 
 const pbkdf2Async = promisify(pbkdf2);
 
@@ -73,6 +104,12 @@ interface Device {
   helloTimer: NodeJS.Timeout | null;
   reconnectDelay: number;
   lastSeenAt: number;
+  /** 电视端最近一次握手自报的版本号；未上报保持 undefined（兼容旧版 APK）。 */
+  appVersion?: string;
+  /** 电视端最近一次握手自报的能力标记；未上报保持 undefined。 */
+  capabilities?: string[];
+  /** 每设备单调递增的播放序号；随 play 下发并由 status 回带，用于丢弃上一集迟到的状态。 */
+  playSeq: number;
 }
 
 function normalizeAddress(input: string): string {
@@ -100,6 +137,8 @@ function toView(device: Device): DeviceView {
     deviceName: device.deviceName,
     volume: null,
     pairingInvalid: device.fatalTokenError,
+    ...(device.appVersion !== undefined ? { appVersion: device.appVersion } : {}),
+    ...(device.capabilities !== undefined ? { capabilities: [...device.capabilities] } : {}),
   };
 }
 
@@ -125,6 +164,8 @@ export class DeviceManager {
   onDevicesChanged: (() => void) | null = null;
   onTvStatus: ((deviceId: string, status: TvStatusPayload) => void) | null = null;
   onDeviceError: ((deviceId: string, message: string) => void) | null = null;
+  /** 电视端确认自然播完（idle + endReason=natural）时触发，早于 onTvStatus。 */
+  onPlaybackEnded: ((deviceId: string) => void) | null = null;
 
   list(): DeviceView[] {
     return Array.from(this.devices.values()).map(toView);
@@ -167,6 +208,7 @@ export class DeviceManager {
       helloTimer: null,
       reconnectDelay: INITIAL_RECONNECT_MS,
       lastSeenAt: 0,
+      playSeq: 0,
     };
     this.devices.set(device.id, device);
     this.savePersistedDevices();
@@ -231,11 +273,16 @@ export class DeviceManager {
     subtitle?: DevicePlaySubtitle,
     audio?: DevicePlayAudio,
   ): boolean {
+    const device = this.devices.get(id);
+    if (!device) return false;
+    // 先递增再下发：电视回带的 playSeq 与本条 play 一一对应，旧序号的状态包会被丢弃。
+    device.playSeq += 1;
     return this.send(id, {
       type: "play",
       url,
       title,
       mimeType,
+      playSeq: device.playSeq,
       ...(subtitle ? { subtitle } : {}),
       ...(audio ? { audio } : {}),
     });
@@ -495,6 +542,14 @@ export class DeviceManager {
           this.savePersistedDevices();
         }
       }
+      // 旧版 APK 不上报这两个字段：未上报时保持 undefined，控制台据此提示升级。
+      if (typeof msg.appVersion === "string") {
+        const appVersion = sanitizeAppVersion(msg.appVersion);
+        device.appVersion = appVersion || undefined;
+      }
+      if (msg.capabilities !== undefined) {
+        device.capabilities = sanitizeCapabilities(msg.capabilities);
+      }
       if (msg.ok === true) {
         device.authenticated = true;
         device.lastSeenAt = Date.now();
@@ -518,11 +573,24 @@ export class DeviceManager {
     if (msg.type === "status") {
       const state = String(msg.state ?? "idle") as TvState;
       const allowed: TvState[] = ["idle", "buffering", "playing", "paused", "error"];
-      this.onTvStatus?.(device.id, {
+      // 过期状态拦截：上一集迟到的 idle 若带着旧序号，直接丢弃，避免误触发自动连播。
+      const rawSeq = Number(msg.playSeq);
+      const playSeq = Number.isSafeInteger(rawSeq) && rawSeq >= 0 ? rawSeq : undefined;
+      if (playSeq !== undefined && playSeq > 0 && device.playSeq > 0 && playSeq !== device.playSeq) return;
+      const rawReason = msg.endReason;
+      const endReason =
+        typeof rawReason === "string" && END_REASONS.includes(rawReason as TvEndReason)
+          ? (rawReason as TvEndReason)
+          : undefined;
+      const payload: TvStatusPayload = {
         state: allowed.includes(state) ? state : "idle",
         positionMs: Number.isFinite(Number(msg.positionMs)) ? Math.max(0, Number(msg.positionMs)) : 0,
         durationMs: Number.isFinite(Number(msg.durationMs)) ? Math.max(0, Number(msg.durationMs)) : 0,
-      });
+        ...(playSeq !== undefined ? { playSeq } : {}),
+        ...(endReason !== undefined ? { endReason } : {}),
+      };
+      if (payload.state === "idle" && endReason === "natural") this.onPlaybackEnded?.(device.id);
+      this.onTvStatus?.(device.id, payload);
       return;
     }
 
@@ -603,6 +671,7 @@ export class DeviceManager {
         helloTimer: null,
         reconnectDelay: INITIAL_RECONNECT_MS,
         lastSeenAt: 0,
+        playSeq: 0,
       });
     }
     if (skipped > 0) console.warn(`[devices] 已跳过 ${skipped} 条无效配对记录`);

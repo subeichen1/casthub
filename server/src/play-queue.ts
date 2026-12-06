@@ -1,4 +1,4 @@
-// DLNA 服务器端播放队列（设备无关；不依赖 ws，也不直接依赖 DlnaService）
+// 服务器端播放队列（设备无关：DLNA 与 CastHub TV 通用；不依赖 ws，也不直接依赖 DlnaService）
 import type { TvState, TvStatusPayload } from "./types";
 
 export type QueueSubtitleMode = "auto" | "server" | "off";
@@ -37,7 +37,7 @@ export interface PlayQueueOptions {
   autoNextDelayMs?: number;
   /** 真正开始播放某一项（console-ws 注入，内部复用单文件 cast 流程）。 */
   playItem: (deviceId: string, item: QueueItem, context: QueuePlayContext) => Promise<void>;
-  /** clear(stopPlayback=true) 时停止当前 DLNA 播放。 */
+  /** clear(stopPlayback=true) 时停止当前播放（DLNA 与 TV App 通用）。 */
   stopPlayback?: (deviceId: string) => Promise<void> | void;
   /** 队列状态变化时广播完整 QueueView。 */
   broadcast: (view: QueueView) => void;
@@ -217,8 +217,24 @@ export class PlayQueue {
     const q = this.queues.get(deviceId);
     if (!q) return;
 
+    // 手动中断优先：电视端遥控器返回/停止上报 idle + endReason=manual。
+    // 即使正处于自动切集倒计时，也必须立刻取消切集，绝不把「用户退出」当成「自然播完」。
+    if (status.state === "idle" && status.endReason === "manual") {
+      if (q.awaitingPlayback) return;
+      const changed = q.state !== "paused" || q.playing || q.switching;
+      this.clearAutoTimer(q);
+      q.switching = false;
+      q.awaitingPlayback = false;
+      q.suppressAutoNext = true;
+      q.state = "paused";
+      q.playing = false;
+      q.lastStatus = { state: "idle", positionMs: status.positionMs, durationMs: status.durationMs };
+      if (changed) this.broadcast(this.view(q));
+      return;
+    }
+
     if (q.switching) {
-      // dlna.play 尚未返回时，旧视频轮询产生的 playing/idle 全部忽略，避免提前解锁或误跳下一集。
+      // playItem 尚未返回时，旧视频上报的 playing/idle 全部忽略，避免提前解锁或误跳下一集。
       if (q.awaitingPlayback) return;
       if (status.state === "playing") {
         q.switching = false;
@@ -240,6 +256,15 @@ export class PlayQueue {
         this.broadcast(this.view(q));
       }
       return;
+    }
+
+    // 显式自然结束：新版 TV App 直接给出 endReason=natural，不再依赖 95% 位置启发式。
+    if (status.state === "idle" && status.endReason === "natural") {
+      if (q.state === "playing" && !q.suppressAutoNext && !q.naturalEndHandled) {
+        q.lastStatus = { state: "idle", positionMs: status.positionMs, durationMs: status.durationMs };
+        this.finishCurrent(q);
+        return;
+      }
     }
 
     const previous = q.lastStatus;
@@ -269,7 +294,8 @@ export class PlayQueue {
       return;
     }
 
-    // idle：只有上一次 playing + 本次 idle + 已知位置达到 95% 才算自然结束。
+    // idle：新版 TV App 用 endReason 明确区分自然结束与手动停止；
+    // 旧版 TV App 与 DLNA 不带 endReason，回退到「上一次 playing + 位置达到 95%」的启发式。
     // 兼容部分电视 STOPPED 时把 position 报为 0：取本次与上次位置的较大值，duration 同理。
     const duration = Math.max(status.durationMs, previous?.durationMs ?? 0);
     const position = Math.max(status.positionMs, previous?.positionMs ?? 0);
@@ -291,7 +317,7 @@ export class PlayQueue {
     }
   }
 
-  /** dlna.poll 的精确自然结束回调；与 handleTvStatus 双保险且幂等。 */
+  /** 设备通道的精确自然结束回调（TV App 的 status、DLNA 的 poll）；与 handleTvStatus 双保险且幂等。 */
   handlePlaybackEnded(deviceId: string): void {
     const q = this.queues.get(deviceId);
     if (!q || q.state !== "playing" || q.switching || q.suppressAutoNext) return;

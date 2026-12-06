@@ -999,7 +999,12 @@
     const selected = state.devices.find(function (d) {
       return d.id === state.selectedDeviceId;
     });
-    const isDlna = !!(selected && selected.type === "dlna");
+    // 队列对 DLNA 与 CastHub TV 同时开放；仅按能力标记给旧版电视端一个温和提示。
+    const legacyTv = !!(
+      selected &&
+      selected.type === "casthub" &&
+      (!Array.isArray(selected.capabilities) || selected.capabilities.indexOf("endReason") === -1)
+    );
     const queue = selected ? state.queues[selected.id] : null;
     const items = queue && Array.isArray(queue.items) ? queue.items : [];
     els.queueTitle.textContent = "播放队列（" + items.length + "）";
@@ -1007,8 +1012,6 @@
 
     if (!selected) {
       els.queueStatus.textContent = "请先选择设备";
-    } else if (!isDlna) {
-      els.queueStatus.textContent = "队列功能暂只支持 DLNA";
     } else if (!items.length) {
       els.queueStatus.textContent = "队列为空";
     } else if (queue.state === "completed") {
@@ -1021,11 +1024,12 @@
       els.queueStatus.textContent = "队列待播放";
     }
     if (queue && queue.error) els.queueStatus.textContent += " · " + queue.error;
+    if (selected && legacyTv) els.queueStatus.textContent += " · 电视端版本较旧，建议更新以获得无缝连播";
 
     if (!items.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = isDlna ? "还没有节目，点击视频行的“加入队列”" : "仅 DLNA 设备支持队列";
+      empty.textContent = "还没有节目，点击视频行的“加入队列”";
       els.queueList.appendChild(empty);
     } else {
       items.forEach(function (item, index) {
@@ -1058,10 +1062,10 @@
     }
 
     els.queuePlayBtn.disabled =
-      !isDlna || !items.length || !queue || queue.state === "playing" || queue.state === "switching";
+      !selected || !items.length || !queue || queue.state === "playing" || queue.state === "switching";
     els.queuePlayBtn.textContent =
       queue && queue.state === "paused" ? "继续队列" : queue && queue.state === "completed" ? "重新播放" : "开始播放";
-    els.queueClearBtn.disabled = !isDlna || !items.length;
+    els.queueClearBtn.disabled = !selected || !items.length;
   }
 
   function renderDevices() {
@@ -1529,8 +1533,8 @@
         const queueBtn = document.createElement("button");
         queueBtn.className = "secondary";
         queueBtn.textContent = "加入队列";
-        queueBtn.disabled = !(selectedDevice && selectedDevice.type === "dlna");
-        queueBtn.title = queueBtn.disabled ? "请先选择 DLNA 设备" : "追加到该设备的播放队列";
+        queueBtn.disabled = !selectedDevice;
+        queueBtn.title = queueBtn.disabled ? "请先选择设备" : "追加到该设备的播放队列";
         queueBtn.addEventListener("click", function (event) {
           event.stopPropagation();
           if (!state.selectedDeviceId) return;

@@ -230,7 +230,8 @@ export function createCastCoordinator(deps: CastCoordinatorDeps): CastCoordinato
   };
 
   const parseQueueAutoNextDelay = (): number | undefined => {
-    const raw = process.env.DLNA_AUTO_NEXT_DELAY_MS;
+    // 新变量优先；保留 DLNA_AUTO_NEXT_DELAY_MS 作为兼容回退，避免既有部署与测试失效。
+    const raw = process.env.QUEUE_AUTO_NEXT_DELAY_MS ?? process.env.DLNA_AUTO_NEXT_DELAY_MS;
     if (raw === undefined || raw.trim() === "") return undefined;
     const parsed = Number(raw);
     return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
@@ -253,7 +254,12 @@ export function createCastCoordinator(deps: CastCoordinatorDeps): CastCoordinato
       console.log(`[queue] 播放 ${item.name} -> ${deviceId}${context.auto ? "（自动连播）" : ""}`);
     },
     stopPlayback: async (deviceId) => {
-      await dlna.control(deviceId, "stop");
+      // 设备无关：TV App 走 devices 通道，DLNA 走 dlna 通道。
+      if (devices.has(deviceId)) {
+        devices.control(deviceId, "stop");
+      } else if (dlna.has(deviceId)) {
+        await dlna.control(deviceId, "stop");
+      }
     },
     broadcast: (view) => emit.broadcast({ type: "queue", deviceId: view.deviceId, queue: view }),
     onError: (_deviceId, message) => emit.broadcast({ type: "error", message }),
@@ -366,7 +372,7 @@ export function createCastCoordinator(deps: CastCoordinatorDeps): CastCoordinato
     emit.broadcastDevices();
   };
 
-  /** 普通“投屏/从头”：先清空该 DLNA 设备的旧队列，再做参数解析与投屏调度。 */
+  /** 普通“投屏/从头”：先清空该设备的旧队列（TV App 与 DLNA 通用），再做参数解析与投屏调度。 */
   const cast = async (
     deviceId: string,
     msg: CoordinatorPayload,
@@ -374,7 +380,7 @@ export function createCastCoordinator(deps: CastCoordinatorDeps): CastCoordinato
   ): Promise<CastToDeviceResult | null> => {
     const relPath = String(msg.path ?? "");
     // 清空前先做轻量预检，路径非法/文件不存在时不能丢掉用户已有队列。
-    if (dlna.has(deviceId) && (playQueue.get(deviceId)?.items.length ?? 0) > 0) {
+    if ((devices.has(deviceId) || dlna.has(deviceId)) && (playQueue.get(deviceId)?.items.length ?? 0) > 0) {
       const preflight = await resolveWithinReal(mediaRoot, relPath);
       let preflightStat: fs.Stats | null = null;
       if (preflight) {
@@ -511,6 +517,8 @@ export function createCastCoordinator(deps: CastCoordinatorDeps): CastCoordinato
     devices.onDevicesChanged = emit.broadcastDevices;
     devices.onTvStatus = (deviceId, status) => handleTvStatus(deviceId, status);
     devices.onDeviceError = (deviceId, message) => handleDeviceError(deviceId, message);
+    // 电视端确认自然播完时驱动自动连播；onTvStatus 随后到达，由 naturalEndHandled 保证幂等。
+    devices.onPlaybackEnded = (deviceId) => playQueue.handlePlaybackEnded(deviceId);
     dlna.onDevicesChanged = emit.broadcastDevices;
     dlna.onTvStatus = (deviceId, status) => handleTvStatus(deviceId, status);
     dlna.onDeviceError = (deviceId, message) => handleDeviceError(deviceId, message);

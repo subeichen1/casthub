@@ -56,6 +56,7 @@ function createDevicesMock() {
     onDevicesChanged: null,
     onTvStatus: null,
     onDeviceError: null,
+    onPlaybackEnded: null,
     has: (deviceId) => online.has(deviceId),
     list: () => [],
     control: (deviceId, action, positionMs) => {
@@ -208,7 +209,7 @@ test("resolveCastStartTimeoutMs：缺省、非法与上下界钳制", () => {
   }
 });
 
-test("bind：同步挂载 devices 3 个与 dlna 5 个回调", () => {
+test("bind：同步挂载 devices 4 个与 dlna 5 个回调", () => {
   const harness = createHarness();
   try {
     harness.coordinator.bind();
@@ -216,13 +217,14 @@ test("bind：同步挂载 devices 3 个与 dlna 5 个回调", () => {
       harness.devices.onDevicesChanged,
       harness.devices.onTvStatus,
       harness.devices.onDeviceError,
+      harness.devices.onPlaybackEnded,
       harness.dlna.onDevicesChanged,
       harness.dlna.onTvStatus,
       harness.dlna.onDeviceError,
       harness.dlna.onDeviceRemoved,
       harness.dlna.onPlaybackEnded,
     ];
-    assert.equal(handlers.filter((handler) => typeof handler === "function").length, 8);
+    assert.equal(handlers.filter((handler) => typeof handler === "function").length, 9);
     harness.dlna.onTvStatus("d1", { state: "playing", positionMs: 1000, durationMs: 2000 });
     assert.ok(harness.broadcasts.some((payload) => payload.type === "tvStatus" && payload.deviceId === "d1"));
     harness.dlna.onDeviceError("d1", "设备离线");
@@ -485,6 +487,130 @@ test("queueAdd：字幕轨与音轨标识校验文案保持不变", async () => 
       () => harness.coordinator.queueAdd("d1", { path: "missing.mp4" }),
       (error) => error instanceof ConsoleActionError && error.message === "文件不存在",
     );
+  } finally {
+    harness.dispose();
+  }
+});
+
+async function withQueueDelay(delay, run) {
+  const original = process.env.QUEUE_AUTO_NEXT_DELAY_MS;
+  process.env.QUEUE_AUTO_NEXT_DELAY_MS = String(delay);
+  try {
+    await run();
+  } finally {
+    if (original === undefined) delete process.env.QUEUE_AUTO_NEXT_DELAY_MS;
+    else process.env.QUEUE_AUTO_NEXT_DELAY_MS = original;
+  }
+}
+
+test("TV App 队列：devices.onPlaybackEnded 驱动自动连播下一项", async () => {
+  await withQueueDelay(1, async () => {
+    const harness = createHarness();
+    try {
+      harness.coordinator.bind();
+      harness.devices.online.add("app1");
+      await harness.coordinator.queueAdd("app1", { path: "a.mp4", subtitleMode: "off" });
+      harness.coordinator.handleTvStatus("app1", { state: "playing", positionMs: 0, durationMs: 1000 });
+      await harness.coordinator.queueAdd("app1", { path: "b.mp4", subtitleMode: "off" });
+      assert.equal(harness.devices.playCalls.length, 1);
+      // TV App 通过 status 精确上报自然播完，设备通道回调驱动队列跳下一项。
+      harness.devices.onPlaybackEnded("app1");
+      await sleep(150);
+      assert.equal(harness.devices.playCalls.length, 2);
+      assert.ok(harness.devices.playCalls[1].url.includes("b.mp4"));
+      assert.equal(harness.coordinator.listQueues()[0].currentIndex, 1);
+    } finally {
+      harness.dispose();
+    }
+  });
+});
+
+test("endReason=manual：进度 98% 也不跳下一项，队列转 paused", async () => {
+  await withQueueDelay(1, async () => {
+    const harness = createHarness();
+    try {
+      harness.coordinator.bind();
+      harness.devices.online.add("app1");
+      await harness.coordinator.queueAdd("app1", { path: "a.mp4", subtitleMode: "off" });
+      harness.coordinator.handleTvStatus("app1", { state: "playing", positionMs: 0, durationMs: 10_000 });
+      await harness.coordinator.queueAdd("app1", { path: "b.mp4", subtitleMode: "off" });
+      harness.coordinator.handleTvStatus("app1", {
+        state: "idle",
+        positionMs: 9800,
+        durationMs: 10_000,
+        endReason: "manual",
+      });
+      const view = harness.coordinator.listQueues()[0];
+      assert.equal(view.state, "paused");
+      assert.equal(view.currentIndex, 0);
+      await sleep(150);
+      assert.equal(harness.devices.playCalls.length, 1);
+    } finally {
+      harness.dispose();
+    }
+  });
+});
+
+test("切集倒计时期间 endReason=manual：取消切集转 paused 且不下发下一项", async () => {
+  await withQueueDelay(300, async () => {
+    const harness = createHarness();
+    try {
+      harness.coordinator.bind();
+      harness.devices.online.add("app1");
+      await harness.coordinator.queueAdd("app1", { path: "a.mp4", subtitleMode: "off" });
+      harness.coordinator.handleTvStatus("app1", { state: "playing", positionMs: 0, durationMs: 1000 });
+      await harness.coordinator.queueAdd("app1", { path: "b.mp4", subtitleMode: "off" });
+      harness.devices.onPlaybackEnded("app1");
+      assert.equal(harness.coordinator.listQueues()[0].state, "switching");
+      // 倒计时尚未到点，用户按遥控器返回。
+      harness.coordinator.handleTvStatus("app1", {
+        state: "idle",
+        positionMs: 0,
+        durationMs: 0,
+        endReason: "manual",
+      });
+      const view = harness.coordinator.listQueues()[0];
+      assert.equal(view.state, "paused");
+      assert.equal(view.currentIndex, 0);
+      await sleep(450);
+      assert.equal(harness.devices.playCalls.length, 1);
+      assert.equal(harness.coordinator.listQueues()[0].state, "paused");
+    } finally {
+      harness.dispose();
+    }
+  });
+});
+
+test("queueClear：TV App 播放中清空队列会调用 devices.control(stop)", async () => {
+  const harness = createHarness();
+  try {
+    harness.coordinator.bind();
+    harness.devices.online.add("app1");
+    await harness.coordinator.queueAdd("app1", { path: "a.mp4", subtitleMode: "off" });
+    harness.coordinator.handleTvStatus("app1", { state: "playing", positionMs: 0, durationMs: 1000 });
+    await harness.coordinator.queueClear("app1");
+    const stops = harness.devices.controlCalls.filter((call) => call.action === "stop");
+    assert.equal(stops.length, 1);
+    assert.equal(stops[0].deviceId, "app1");
+    assert.deepEqual(harness.coordinator.listQueues(), []);
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("普通 cast：TV App 有队列时先预检并清空旧队列", async () => {
+  const harness = createHarness();
+  try {
+    harness.coordinator.bind();
+    harness.devices.online.add("app1");
+    await harness.coordinator.queueAdd("app1", { path: "a.mp4", subtitleMode: "off" });
+    harness.coordinator.handleTvStatus("app1", { state: "playing", positionMs: 0, durationMs: 1000 });
+    await harness.coordinator.queueAdd("app1", { path: "b.mp4", subtitleMode: "off" });
+    assert.equal(harness.coordinator.listQueues()[0].items.length, 2);
+    const result = await harness.coordinator.cast("app1", { path: "b.mp4", subtitleMode: "off" }, () => {});
+    assert.ok(result);
+    assert.deepEqual(harness.coordinator.listQueues(), []);
+    assert.ok(harness.devices.playCalls[harness.devices.playCalls.length - 1].url.includes("b.mp4"));
   } finally {
     harness.dispose();
   }

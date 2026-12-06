@@ -401,11 +401,8 @@ export function attachConsoleWs(
           }
           case "queueAdd": {
             const deviceId = String(msg.deviceId ?? "");
-            if (!dlna.has(deviceId)) {
-              sendJson(ws, {
-                type: "error",
-                message: devices.has(deviceId) ? "队列功能暂只支持 DLNA" : "设备不存在",
-              });
+            if (!devices.has(deviceId) && !dlna.has(deviceId)) {
+              sendJson(ws, { type: "error", message: "设备不存在" });
               break;
             }
             try {
@@ -417,11 +414,8 @@ export function attachConsoleWs(
           }
           case "queuePlay": {
             const deviceId = String(msg.deviceId ?? "");
-            if (!dlna.has(deviceId)) {
-              sendJson(ws, {
-                type: "error",
-                message: devices.has(deviceId) ? "队列功能暂只支持 DLNA" : "设备不存在",
-              });
+            if (!devices.has(deviceId) && !dlna.has(deviceId)) {
+              sendJson(ws, { type: "error", message: "设备不存在" });
               break;
             }
             try {
@@ -433,11 +427,8 @@ export function attachConsoleWs(
           }
           case "queueRemove": {
             const deviceId = String(msg.deviceId ?? "");
-            if (!dlna.has(deviceId)) {
-              sendJson(ws, {
-                type: "error",
-                message: devices.has(deviceId) ? "队列功能暂只支持 DLNA" : "设备不存在",
-              });
+            if (!devices.has(deviceId) && !dlna.has(deviceId)) {
+              sendJson(ws, { type: "error", message: "设备不存在" });
               break;
             }
             try {
@@ -449,11 +440,8 @@ export function attachConsoleWs(
           }
           case "queueClear": {
             const deviceId = String(msg.deviceId ?? "");
-            if (!dlna.has(deviceId)) {
-              sendJson(ws, {
-                type: "error",
-                message: devices.has(deviceId) ? "队列功能暂只支持 DLNA" : "设备不存在",
-              });
+            if (!devices.has(deviceId) && !dlna.has(deviceId)) {
+              sendJson(ws, { type: "error", message: "设备不存在" });
               break;
             }
             await coordinator.queueClear(deviceId);

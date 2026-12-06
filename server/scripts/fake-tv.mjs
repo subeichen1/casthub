@@ -13,6 +13,10 @@ const SKIP_PROBE = process.env.FAKE_TV_SKIP_PROBE === "1";
 const PLAY_IDLE = process.env.FAKE_TV_PLAY_IDLE === "1";
 // 前 N 个连接只接受 TCP/WS 握手、不响应任何消息，用于复现“电视已打开但连接卡死、控制台一直离线”。
 const STALL_CONNECTIONS = Math.max(0, Number(process.env.FAKE_TV_STALL_CONNECTIONS ?? 0) || 0);
+// 单集时长（毫秒），便于队列自动连播用例把 60s 缩短到秒级。
+const DURATION_MS = Math.max(1, Number(process.env.FAKE_TV_DURATION_MS ?? 60000) || 60000);
+// 旧版 APK 模拟：不上报 appVersion/capabilities，也不回带 playSeq/endReason。
+const LEGACY = process.env.FAKE_TV_LEGACY === "1";
 
 function log(...args) {
   console.log("[fake-tv]", ...args);
@@ -27,6 +31,8 @@ let durationMs = 0;
 let basePosition = 0;
 let baseWallClock = 0;
 let ticker = null;
+// 中枢随 play 下发的播放序号；回带后中枢才能丢弃上一集迟到的状态。
+let playSeq = 0;
 
 function send(payload) {
   if (client && client.readyState === 1) client.send(JSON.stringify(payload));
@@ -40,18 +46,23 @@ function currentPosition() {
   return positionMs;
 }
 
-function pushStatus() {
-  send({ type: "status", state, positionMs: Math.round(currentPosition()), durationMs });
+function pushStatus(endReason) {
+  const payload = { type: "status", state, positionMs: Math.round(currentPosition()), durationMs };
+  if (!LEGACY) {
+    if (playSeq > 0) payload.playSeq = playSeq;
+    if (endReason) payload.endReason = endReason;
+  }
+  send(payload);
 }
 
-function setState(next) {
+function setState(next, endReason) {
   if (state === "playing" && next !== "playing") positionMs = currentPosition();
   state = next;
   if (next === "playing") {
     basePosition = positionMs;
     baseWallClock = Date.now();
   }
-  pushStatus();
+  pushStatus(endReason);
 }
 
 function startTicker() {
@@ -62,7 +73,8 @@ function startTicker() {
     if (durationMs > 0 && p >= durationMs) {
       positionMs = durationMs;
       state = "idle";
-      pushStatus();
+      // 自然播完：带上 endReason=natural，队列据此精确跳下一集。
+      pushStatus("natural");
       log("ENDED");
       return;
     }
@@ -95,7 +107,9 @@ async function handlePlay(msg) {
   log("PLAY_URL", url);
   log("PLAY_SUBTITLE", JSON.stringify(msg.subtitle ?? null));
   log("PLAY_AUDIO", JSON.stringify(msg.audio ?? null));
-  durationMs = 60000;
+  playSeq = Number.isSafeInteger(Number(msg.playSeq)) && Number(msg.playSeq) > 0 ? Number(msg.playSeq) : 0;
+  log("PLAY_RECEIVED", playSeq, url);
+  durationMs = DURATION_MS;
   positionMs = 0;
   if (PLAY_IDLE) {
     state = "idle";
@@ -165,7 +179,12 @@ wss.on("connection", (ws, req) => {
       }
       authenticated = true;
       log("AUTH_OK clientId=" + String(msg.clientId ?? ""));
-      send({ type: "helloAck", ok: true, deviceName: NAME });
+      send({
+        type: "helloAck",
+        ok: true,
+        deviceName: NAME,
+        ...(LEGACY ? {} : { appVersion: "0.4.0-fake", capabilities: ["playSeq", "endReason"] }),
+      });
       pushStatus();
       return;
     }
@@ -184,7 +203,8 @@ wss.on("connection", (ws, req) => {
         break;
       case "stop":
         positionMs = 0;
-        setState("idle");
+        // 用户手动停止：endReason=manual，队列据此暂停而不是跳下一集。
+        setState("idle", "manual");
         break;
       case "seek": {
         const value = Number(msg.positionMs);
