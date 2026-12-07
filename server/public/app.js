@@ -49,6 +49,12 @@
     tvDesktopResultTip: null,
     networkSettings: null,
     networkSettingsBusy: false,
+    isMultiRoot: false,
+    mediaRoots: [],
+    offlineMediaRoots: [],
+    mediaRootsLoaded: false,
+    mediaRootsBusy: false,
+    mediaRootsRequestToken: 0,
   };
 
   const tokenFromHash = new URLSearchParams(location.hash.replace(/^#/, "")).get("token");
@@ -149,6 +155,10 @@
     networkClearGithubToken: document.getElementById("networkClearGithubToken"),
     networkSaveBtn: document.getElementById("networkSaveBtn"),
     networkSettingsStatus: document.getElementById("networkSettingsStatus"),
+    mediaRootsPanel: document.getElementById("mediaRootsPanel"),
+    mediaRootsList: document.getElementById("mediaRootsList"),
+    mediaRootsStatus: document.getElementById("mediaRootsStatus"),
+    mediaRootsRefreshBtn: document.getElementById("mediaRootsRefreshBtn"),
     tvDesktopLoading: document.getElementById("tvDesktopLoading"),
     tvDesktopPanel: document.getElementById("tvDesktopPanel"),
     tvDesktopAdbStatus: document.getElementById("tvDesktopAdbStatus"),
@@ -302,6 +312,7 @@
       }
       requestTvDesktopInfo(false);
     }
+    if (next === "settings") loadMediaRoots(false);
   }
 
   function send(payload) {
@@ -1334,6 +1345,15 @@
     return relative.slice(0, slash + 1);
   }
 
+  /** 搜索结果副信息：多根模式下把首段 ~<rootId> 换成根名称，单根模式保持原样。 */
+  function formatSearchSubpath(subpath) {
+    if (!subpath) return "";
+    if (!state.isMultiRoot) return subpath;
+    const parts = subpath.replace(/\/+$/, "").split("/");
+    parts[0] = formatRootDisplayName(parts[0]);
+    return parts.join(" / ");
+  }
+
   function loadFiles(path, append) {
     if (!append) {
       state.currentPath = path || "";
@@ -1365,6 +1385,9 @@
       .then(function (data) {
         if (!data || reqToken !== state.filesRequestToken) return;
         const entries = Array.isArray(data.entries) ? data.entries : [];
+        // /api/files 每次都带回根目录元数据，前端据此决定是否按多根展示。
+        if (typeof data.isMultiRoot === "boolean") state.isMultiRoot = data.isMultiRoot;
+        if (Array.isArray(data.roots)) state.mediaRoots = data.roots;
         state.files = append ? state.files.concat(entries) : entries;
         state.filesOffset = offset + entries.length;
         state.filesTotal = Number(data.total) || state.files.length;
@@ -1376,6 +1399,17 @@
         if (reqToken !== state.filesRequestToken) return;
         if (error.message !== "unauthorized") showToast("读取文件列表失败: " + error.message, true);
       });
+  }
+
+  /** 把 ~<rootId> 这类虚拟路径首段换成人读的根目录名称；单根模式原样返回。 */
+  function formatRootDisplayName(segment) {
+    const text = String(segment || "");
+    if (!state.isMultiRoot || text.charAt(0) !== "~") return text;
+    const rootId = text.slice(1);
+    const matched = state.mediaRoots.find(function (root) {
+      return root && root.id === rootId;
+    });
+    return (matched && matched.name) || rootId;
   }
 
   function renderBreadcrumb() {
@@ -1396,7 +1430,7 @@
       sep.textContent = "/";
       els.breadcrumb.appendChild(sep);
       const link = document.createElement("a");
-      link.textContent = part;
+      link.textContent = formatRootDisplayName(part);
       const target = accumulated;
       link.addEventListener("click", function () {
         clearFileSearch();
@@ -1464,9 +1498,16 @@
 
   function renderFiles() {
     if (!state.files.length) {
-      const emptyText = state.searchQuery
-        ? "未找到匹配的文件或文件夹"
-        : "此目录为空（把视频放入 MEDIA_DIR 后刷新）";
+      let emptyText;
+      if (state.searchQuery) {
+        emptyText = "未找到匹配的文件或文件夹";
+      } else if (state.isMultiRoot) {
+        emptyText = state.currentPath
+          ? "当前目录暂无媒体文件"
+          : "暂无可用的媒体目录（请检查 config.json 的 mediaDirs 或 MEDIA_DIRS 后重启中枢）";
+      } else {
+        emptyText = "此目录为空（把视频放入 MEDIA_DIR 后刷新）";
+      }
       els.fileList.innerHTML = '<div class="empty">' + emptyText + "</div>";
       els.loadMoreBtn.hidden = true;
       updateFileSearchHint();
@@ -1477,7 +1518,7 @@
       const row = document.createElement("div");
       row.className = "file-row" + (entry.isDir ? " dir" : "");
       const episode = entry.isDir ? "" : extractEpisodeLabel(entry.name);
-      const subpath = fileSearchSubpath(entry);
+      const subpath = formatSearchSubpath(fileSearchSubpath(entry));
       const title = entry.name + (entry.mimeType ? " · " + entry.mimeType : "");
       row.innerHTML =
         '<span class="file-icon">' +
@@ -1490,7 +1531,6 @@
         '">' +
         escapeHtml(entry.name) +
         "</span>" +
-        (subpath ? '<span class="file-subpath">' + escapeHtml(subpath) + "</span>" : "") +
         "</div>" +
         '<span class="file-mime">' +
         escapeHtml(entry.mimeType || (entry.isDir ? "文件夹" : "")) +
@@ -1499,6 +1539,14 @@
         (entry.isDir ? "-" : formatSize(entry.size)) +
         "</span>" +
         '<div class="file-actions"></div>';
+      if (subpath) {
+        // 多根搜索结果的所属目录含根目录名称，用 DOM 节点写入，避免拼接动态文本。
+        const subpathEl = document.createElement("span");
+        subpathEl.className = "file-subpath";
+        subpathEl.textContent = subpath;
+        const main = row.querySelector(".file-main");
+        if (main) main.appendChild(subpathEl);
+      }
       if (entry.isDir) {
         row.addEventListener("click", function () {
           clearFileSearch();
@@ -1805,6 +1853,124 @@
         els.networkSaveBtn.disabled = false;
         setNetworkSettingsStatus("尚未连接中枢", true);
       }
+    });
+  }
+
+  function setMediaRootsStatus(text, isError) {
+    if (!els.mediaRootsStatus) return;
+    els.mediaRootsStatus.textContent = text || "";
+    els.mediaRootsStatus.style.color = isError ? "#fca5a5" : "";
+  }
+
+  function mediaRootRow(name, id, path, badgeText, offline, reason) {
+    const row = document.createElement("div");
+    row.className = "media-root-row";
+    const head = document.createElement("div");
+    head.className = "media-root-head";
+    const nameEl = document.createElement("span");
+    nameEl.className = "media-root-name";
+    nameEl.textContent = name || id || "未命名目录";
+    head.appendChild(nameEl);
+    if (id) {
+      const idEl = document.createElement("span");
+      idEl.className = "media-root-id";
+      idEl.textContent = "~" + id;
+      head.appendChild(idEl);
+    }
+    const badge = document.createElement("span");
+    badge.className = "media-root-badge" + (offline ? " offline" : "");
+    badge.textContent = badgeText;
+    head.appendChild(badge);
+    row.appendChild(head);
+    if (path) {
+      const pathEl = document.createElement("span");
+      pathEl.className = "media-root-path";
+      pathEl.textContent = path;
+      row.appendChild(pathEl);
+    }
+    if (reason) {
+      const reasonEl = document.createElement("span");
+      reasonEl.className = "media-root-reason";
+      reasonEl.textContent = reason;
+      row.appendChild(reasonEl);
+    }
+    return row;
+  }
+
+  function renderMediaRoots(data) {
+    if (!els.mediaRootsList) return;
+    els.mediaRootsList.textContent = "";
+    const roots = data && Array.isArray(data.roots) ? data.roots : [];
+    const offlineRoots = data && Array.isArray(data.offlineRoots) ? data.offlineRoots : [];
+    roots.forEach(function (root) {
+      els.mediaRootsList.appendChild(
+        mediaRootRow(root.name, root.id, root.path, "在线", false, ""),
+      );
+    });
+    offlineRoots.forEach(function (root) {
+      els.mediaRootsList.appendChild(
+        mediaRootRow(root.name, root.id, root.path, "离线", true, root.reason || "目录不可访问"),
+      );
+    });
+    if (!roots.length && !offlineRoots.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "未获取到媒体目录";
+      els.mediaRootsList.appendChild(empty);
+    }
+  }
+
+  function loadMediaRoots(force) {
+    if (!els.mediaRootsPanel || !els.mediaRootsList) return;
+    if (state.mediaRootsBusy) return;
+    if (state.mediaRootsLoaded && !force) return;
+    if (!state.consoleToken) return;
+    state.mediaRootsBusy = true;
+    const token = ++state.mediaRootsRequestToken;
+    setMediaRootsStatus("正在读取媒体目录…", false);
+    fetch("/api/media-roots", { headers: { "x-casthub-token": state.consoleToken } })
+      .then(function (response) {
+        if (token !== state.mediaRootsRequestToken) return null;
+        if (response.status === 401) {
+          showAuthGate("访问令牌无效或已过期，请重新输入。");
+          throw new Error("unauthorized");
+        }
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      })
+      .then(function (data) {
+        if (!data || token !== state.mediaRootsRequestToken) return;
+        state.mediaRootsLoaded = true;
+        if (typeof data.isMultiRoot === "boolean") state.isMultiRoot = data.isMultiRoot;
+        if (Array.isArray(data.roots)) state.mediaRoots = data.roots;
+        if (Array.isArray(data.offlineRoots)) state.offlineMediaRoots = data.offlineRoots;
+        els.mediaRootsPanel.hidden = false;
+        renderMediaRoots(data);
+        const onlineCount = Array.isArray(data.roots) ? data.roots.length : 0;
+        const offlineCount = Array.isArray(data.offlineRoots) ? data.offlineRoots.length : 0;
+        setMediaRootsStatus(
+          data.isMultiRoot
+            ? "共 " + onlineCount + " 个在线目录" + (offlineCount ? "，" + offlineCount + " 个离线目录" : "")
+            : "当前为单目录模式（MEDIA_DIR），配置 mediaDirs 或 MEDIA_DIRS 可启用多目录",
+          false,
+        );
+      })
+      .catch(function (error) {
+        if (token !== state.mediaRootsRequestToken) return;
+        if (error.message === "unauthorized") return;
+        els.mediaRootsPanel.hidden = false;
+        setMediaRootsStatus("读取媒体目录失败: " + error.message, true);
+      })
+      .finally(function () {
+        if (token !== state.mediaRootsRequestToken) return;
+        state.mediaRootsBusy = false;
+      });
+  }
+
+  function initMediaRoots() {
+    if (!els.mediaRootsRefreshBtn) return;
+    els.mediaRootsRefreshBtn.addEventListener("click", function () {
+      loadMediaRoots(true);
     });
   }
 
@@ -2573,7 +2739,9 @@
       state.ws.close();
       state.ws = null;
     }
+    state.mediaRootsLoaded = false;
     loadFiles("");
+    loadMediaRoots(false);
     connectWs();
   });
 
@@ -2584,6 +2752,7 @@
     }
     hideAuthGate();
     loadFiles("");
+    loadMediaRoots(false);
     connectWs();
   }
 
@@ -2593,4 +2762,5 @@
   initTvDesktop();
   initDlnaSubtitleMode();
   initNetworkSettings();
+  initMediaRoots();
 })();

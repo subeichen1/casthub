@@ -233,6 +233,15 @@
     .network-settings-actions .hint { margin-top: 0; }
     .network-clear-token { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--muted); font-size: 12px; cursor: pointer; }
     .network-clear-token input { width: 15px; height: 15px; accent-color: var(--blue); }
+    .media-root-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .media-root-row { border: 1px solid var(--line); background: var(--panel-2); border-radius: 10px; padding: 9px 11px; }
+    .media-root-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .media-root-name { font-size: 13px; font-weight: 600; color: var(--text); }
+    .media-root-id { font-size: 11px; color: var(--muted); }
+    .media-root-path { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); word-break: break-all; }
+    .media-root-reason { display: block; margin-top: 4px; font-size: 12px; color: #fca5a5; word-break: break-all; }
+    .media-root-badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; color: #86efac; background: #143523; }
+    .media-root-badge.offline { color: #fca5a5; background: #3b1d28; }
     .tv-desktop-head-status { font-size: 12px; white-space: nowrap; }
     .tv-desktop-head-status.ok { color: var(--green); }
     .tv-desktop-head-status.bad { color: #fca5a5; }
@@ -643,6 +652,16 @@
           <span id="networkSettingsStatus" class="hint"></span>
         </div>
         <div class="hint">用于拉取 GitHub Releases 与下载 APK。令牌不会回传到浏览器或写入日志；镜像仅适用于 GitHub 域名且仅在校验 SHA-256 时启用。环境变量（CASTHUB_PROXY / CASTHUB_GITHUB_MIRROR / CASTHUB_GITHUB_TOKEN / CASTHUB_CATALOG_URL）优先于此处配置。</div>
+      </section>
+
+      <section id="mediaRootsPanel" class="panel" hidden>
+        <div class="panel-head">
+          <h2>媒体目录（只读）</h2>
+          <button id="mediaRootsRefreshBtn" class="secondary small" type="button">刷新</button>
+        </div>
+        <div id="mediaRootsList" class="media-root-list"></div>
+        <div id="mediaRootsStatus" class="hint"></div>
+        <div class="hint">媒体目录由主机端配置，Web 控制台仅只读展示，避免通过浏览器改动主机文件系统。多目录请在 config.json 的 mediaDirs 数组中配置（[{ "id": "movies", "name": "电影盘", "path": "D:\\Movies" }]），或设置环境变量 MEDIA_DIRS（JSON 数组，元素可以是路径字符串或上述对象）；修改后需重启中枢生效。未配置多目录时沿用 MEDIA_DIR 单目录模式。</div>
       </section>
     </div>
   </div>

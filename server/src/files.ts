@@ -492,25 +492,31 @@ export async function registerFileRoutes(
       });
     }
 
-    // 语义与旧实现一致：词法越界 403 → 不存在 404 → 非目录 400 → 软链/跨根逃逸 403。
+    // 顺序即安全边界：词法越界 403 → 词法目标不存在 404 → 逃逸/悬空软链 403 → 非目录 400。
+    // 用 lstat 做存在性判断，不跟随软链，避免对指向根外的软链做目标探测。
     const lexical = registry.resolveLexical(raw);
     if (!lexical) {
       return reply.code(403).send({ error: "forbidden" });
     }
-    let stat: fs.Stats;
     try {
-      stat = await fsp.stat(lexical.targetPath);
+      await fsp.lstat(lexical.targetPath);
     } catch {
       return reply.code(404).send({ error: "not found" });
-    }
-    if (!stat.isDirectory()) {
-      return reply.code(400).send({ error: "not a directory" });
     }
     const resolution = await registry.resolveReal(raw);
     if (!resolution) {
       return reply.code(403).send({ error: "forbidden" });
     }
     const target = resolution.targetPath;
+    let stat: fs.Stats;
+    try {
+      stat = await fsp.stat(target);
+    } catch {
+      return reply.code(404).send({ error: "not found" });
+    }
+    if (!stat.isDirectory()) {
+      return reply.code(400).send({ error: "not a directory" });
+    }
     let dirents: Dirent[];
     try {
       dirents = await fsp.readdir(target, { withFileTypes: true });
