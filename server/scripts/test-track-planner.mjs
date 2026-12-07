@@ -268,3 +268,111 @@ test("prepareAppSubtitlePlan：字幕轨不存在时报错", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---- 多根目录：外挂字幕 trackId 与签名 URL 必须按根隔离 ----
+
+const mediaRoots = require("../dist/media-roots.js");
+const security = require("../dist/security.js");
+
+function makeMultiRootRegistry(names) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "casthub-planner-multi-"));
+  const dirs = names.map((name) => {
+    const dir = path.join(base, name);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  });
+  const specs = mediaRoots.normalizeMediaDirSpecs(dirs, base);
+  const registry = new mediaRoots.MediaRootRegistry(
+    specs.map((spec) => ({ ...spec, realPath: fs.realpathSync(spec.path) })),
+    [],
+    true,
+  );
+  return { base, dirs, specs, registry };
+}
+
+function readUrlQuery(url) {
+  const parsed = new URL(url);
+  return {
+    path: parsed.searchParams.get("path"),
+    expires: Number(parsed.searchParams.get("expires")),
+    sig: parsed.searchParams.get("sig") ?? "",
+  };
+}
+
+function seedSameNameMedia(dirs) {
+  for (const dir of dirs) {
+    fs.writeFileSync(path.join(dir, "same.mp4"), "");
+    fs.writeFileSync(path.join(dir, "same.srt"), "1\n00:00:00,000 --> 00:00:01,000\n你好\n");
+  }
+}
+
+test("多根：同名视频/字幕在不同根下生成互不相同的 trackId", async () => {
+  const { base, dirs, specs, registry } = makeMultiRootRegistry(["rootA", "rootB"]);
+  try {
+    seedSameNameMedia(dirs);
+    const listA = await subtitleTracks.listSubtitleTracks(path.join(dirs[0], "same.mp4"), registry);
+    const listB = await subtitleTracks.listSubtitleTracks(path.join(dirs[1], "same.mp4"), registry);
+    const externalA = listA.tracks.filter((track) => track.source === "external");
+    const externalB = listB.tracks.filter((track) => track.source === "external");
+    assert.equal(externalA.length, 1);
+    assert.equal(externalB.length, 1);
+    assert.notEqual(externalA[0].id, externalB[0].id);
+    assert.equal(listA.autoTrackId, externalA[0].id);
+    assert.equal(listB.autoTrackId, externalB[0].id);
+    const decode = (id) => Buffer.from(id.slice("external:".length), "base64url").toString("utf8");
+    assert.equal(decode(externalA[0].id), "~" + specs[0].id + "/same.srt");
+    assert.equal(decode(externalB[0].id), "~" + specs[1].id + "/same.srt");
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("多根：APP 与 DLNA 外挂字幕 URL 携带各自根的虚拟路径且签名可校验", async () => {
+  const { base, dirs, specs, registry } = makeMultiRootRegistry(["rootA", "rootB"]);
+  try {
+    seedSameNameMedia(dirs);
+    const ctx = { ...makeContext(dirs[0]), mediaRoots: registry };
+    for (const [index, dir] of dirs.entries()) {
+      const video = path.join(dir, "same.mp4");
+      const trackId = "external:" + Buffer.from("~" + specs[index].id + "/same.srt", "utf8").toString("base64url");
+      const appPlan = await prepareAppSubtitlePlan(ctx, video, "server", trackId, dir);
+      assert.equal(appPlan.subtitle.source, "external");
+      const appQuery = readUrlQuery(appPlan.subtitle.url);
+      assert.equal(appQuery.path, "~" + specs[index].id + "/same.srt");
+      assert.equal(security.verifyMediaPath(SIGNING_KEY, appQuery.path, appQuery.expires, appQuery.sig), true);
+      // 换根的签名绝不能通过另一条虚拟路径的校验
+      const otherPath = "~" + specs[1 - index].id + "/same.srt";
+      assert.equal(security.verifyMediaPath(SIGNING_KEY, otherPath, appQuery.expires, appQuery.sig), false);
+
+      const dlnaPlan = await planner.prepareDlnaSubtitlePlan(
+        ctx,
+        video,
+        "server",
+        trackId,
+        "http://192.168.1.10:3210/media/same.mp4?expires=1&sig=x",
+        dir,
+      );
+      const dlnaQuery = readUrlQuery(dlnaPlan.subtitleUrl);
+      assert.equal(dlnaQuery.path, "~" + specs[index].id + "/same.srt");
+      assert.equal(security.verifyMediaPath(SIGNING_KEY, dlnaQuery.path, dlnaQuery.expires, dlnaQuery.sig), true);
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("多根：跨根 trackId 解析被拒绝，绝不串轨", async () => {
+  const { base, dirs, specs, registry } = makeMultiRootRegistry(["rootA", "rootB"]);
+  try {
+    seedSameNameMedia(dirs);
+    const videoA = path.join(dirs[0], "same.mp4");
+    const crossTrackId = "external:" + Buffer.from("~" + specs[1].id + "/same.srt", "utf8").toString("base64url");
+    assert.equal(await subtitleTracks.resolveSubtitleTrack(videoA, registry, crossTrackId), null);
+    const ownTrackId = "external:" + Buffer.from("~" + specs[0].id + "/same.srt", "utf8").toString("base64url");
+    const resolved = await subtitleTracks.resolveSubtitleTrack(videoA, registry, ownTrackId);
+    assert.equal(resolved.source, "external");
+    assert.equal(resolved.relativePath, "same.srt");
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

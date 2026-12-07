@@ -8,8 +8,9 @@ import { createCastCoordinator, isCastControlAction } from "./cast-coordinator";
 import { ConsoleActionError } from "./console-errors";
 import type { DeviceManager } from "./devices";
 import type { DlnaService } from "./dlna";
-import { mimeTypeOf, resolveWithinReal } from "./files";
+import { mimeTypeOf } from "./files";
 import type { HistoryRecorder } from "./history";
+import { MediaRootRegistry, createSingleMediaRootRegistry } from "./media-roots";
 import type { NetworkSettingsService } from "./network-config";
 import { safeTokenEquals } from "./security";
 import { listSubtitleTracks, type SubtitleTrackList } from "./subtitle-tracks";
@@ -73,7 +74,7 @@ function originAllowed(origin: string | undefined, reqHost: string | undefined, 
 export function attachConsoleWs(
   app: FastifyInstance,
   devices: DeviceManager,
-  mediaRoot: string,
+  mediaRoot: string | MediaRootRegistry,
   dlna: DlnaService,
   options: ConsoleWsOptions,
 ): WebSocketServer {
@@ -87,24 +88,22 @@ export function attachConsoleWs(
   const authorized = new Set<WebSocket>();
   const authFailures = new Map<string, { count: number; blockedUntil: number }>();
 
+  // 单根入参自动包装成注册表，多根由调用方直接注入；后续一律走同一套解析。
+  const mediaRoots = mediaRoot instanceof MediaRootRegistry ? mediaRoot : createSingleMediaRootRegistry(mediaRoot);
+  const primaryMediaRoot = mediaRoots.primaryRoot;
+  const mediaRootPath = primaryMediaRoot.path;
   // 媒体库真实路径只解析一次，历史记录格式化时无需重复访问磁盘。
   const realMediaRoot = (() => {
     try {
-      return fs.realpathSync(mediaRoot);
+      return fs.realpathSync(mediaRootPath);
     } catch {
-      return path.resolve(mediaRoot);
+      return path.resolve(mediaRootPath);
     }
   })();
-  const resolvedMediaRoot = path.resolve(mediaRoot);
+  // 历史记录里的绝对路径映射回虚拟路径；根目录自身与根外路径一律返回 null（保持既有契约）。
   const historyRelPath = (filePath: string): string | null => {
-    const roots = resolvedMediaRoot !== realMediaRoot ? [realMediaRoot, resolvedMediaRoot] : [realMediaRoot];
-    for (const root of roots) {
-      const relative = path.relative(root, path.resolve(filePath));
-      if (relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
-        return relative.split(path.sep).join("/");
-      }
-    }
-    return null;
+    const virtualPath = mediaRoots.toVirtualPath(filePath);
+    return virtualPath ? virtualPath : null;
   };
 
   const pruneAuthFailures = (now: number): void => {
@@ -131,8 +130,9 @@ export function attachConsoleWs(
 
   // 音轨/字幕计划只读取这些稳定配置；planner 是纯函数模块，不持有任何可变态。
   const plannerCtx: TrackPlannerContext = {
-    mediaRoot,
+    mediaRoot: mediaRootPath,
     realMediaRoot,
+    mediaRoots,
     publicBaseUrl: options.publicBaseUrl,
     mediaSigningKey: options.mediaSigningKey,
     embeddedCacheDir: options.embeddedCacheDir,
@@ -142,8 +142,9 @@ export function attachConsoleWs(
     devices,
     dlna,
     history: options.history,
-    mediaRoot,
+    mediaRoot: mediaRootPath,
     realMediaRoot,
+    mediaRoots,
     plannerCtx,
     publicBaseUrl: options.publicBaseUrl,
     mediaSigningKey: options.mediaSigningKey,
@@ -320,11 +321,12 @@ export function attachConsoleWs(
                 },
               });
             };
-            const target = await resolveWithinReal(mediaRoot, relPath);
-            if (!target) {
+            const resolution = await mediaRoots.resolveReal(relPath);
+            if (!resolution) {
               respondEmpty("路径非法");
               break;
             }
+            const target = resolution.targetPath;
             let stat: fs.Stats;
             try {
               stat = await fs.promises.stat(target);
@@ -338,7 +340,7 @@ export function attachConsoleWs(
             }
             let list: SubtitleTrackList;
             try {
-              list = await listSubtitleTracks(target, mediaRoot);
+              list = await listSubtitleTracks(target, mediaRoots);
             } catch (error) {
               respondEmpty("字幕检测失败：" + (error as Error).message);
               break;
@@ -357,11 +359,12 @@ export function attachConsoleWs(
               };
               sendJson(ws, { type: "audioTracks", path: relPath, list });
             };
-            const target = await resolveWithinReal(mediaRoot, relPath);
-            if (!target) {
+            const resolution = await mediaRoots.resolveReal(relPath);
+            if (!resolution) {
               respondEmpty("路径非法");
               break;
             }
+            const target = resolution.targetPath;
             let stat: fs.Stats;
             try {
               stat = await fs.promises.stat(target);

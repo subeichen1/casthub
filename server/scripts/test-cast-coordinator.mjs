@@ -618,3 +618,149 @@ test("普通 cast：TV App 有队列时先预检并清空旧队列", async () =>
     harness.dispose();
   }
 });
+
+// ---- 多根目录：投屏签名、跨根篡改拦截、跨根队列与历史反算 ----
+
+const mediaRootsModule = require("../dist/media-roots.js");
+const securityModule = require("../dist/security.js");
+
+function createMultiRootHarness() {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "casthub-coord-multi-"));
+  const rootADir = path.join(base, "rootA");
+  const rootBDir = path.join(base, "rootB");
+  fs.mkdirSync(rootADir, { recursive: true });
+  fs.mkdirSync(rootBDir, { recursive: true });
+  fs.writeFileSync(path.join(rootADir, "a.mp4"), "");
+  fs.writeFileSync(path.join(rootBDir, "b.mp4"), "");
+  const specs = mediaRootsModule.normalizeMediaDirSpecs([rootADir, rootBDir], base);
+  const registry = new mediaRootsModule.MediaRootRegistry(
+    specs.map((spec) => ({ ...spec, realPath: fs.realpathSync.native(spec.path) })),
+    [],
+    true,
+  );
+  const store = createMemoryStore();
+  const history = new HistoryRecorder(store);
+  const devices = createDevicesMock();
+  const dlna = createDlnaMock();
+  const broadcasts = [];
+  const plannerCtx = {
+    mediaRoot: registry.primaryRoot.path,
+    realMediaRoot: registry.primaryRoot.realPath,
+    publicBaseUrl: BASE_URL,
+    mediaSigningKey: SIGNING_KEY,
+    embeddedCacheDir: path.join(base, ".embedded-cache"),
+    mediaRoots: registry,
+  };
+  const coordinator = createCastCoordinator({
+    devices,
+    dlna,
+    history,
+    mediaRoot: registry.primaryRoot.path,
+    realMediaRoot: registry.primaryRoot.realPath,
+    mediaRoots: registry,
+    plannerCtx,
+    publicBaseUrl: BASE_URL,
+    mediaSigningKey: SIGNING_KEY,
+    historyRelPath: (filePath) => registry.toVirtualPath(filePath),
+    emit: {
+      broadcast: (payload) => broadcasts.push(payload),
+      broadcastDevices: () => broadcasts.push({ type: "devices" }),
+      broadcastHistory: () => broadcasts.push({ type: "history" }),
+    },
+  });
+  return {
+    coordinator,
+    devices,
+    dlna,
+    history,
+    store,
+    broadcasts,
+    registry,
+    specs,
+    base,
+    rootADir,
+    rootBDir,
+    virtualA: "~" + specs[0].id + "/a.mp4",
+    virtualB: "~" + specs[1].id + "/b.mp4",
+    dispose: () => fs.rmSync(base, { recursive: true, force: true }),
+  };
+}
+
+function parseMediaUrl(url) {
+  const parsed = new URL(url);
+  const expires = Number(parsed.searchParams.get("expires"));
+  const sig = parsed.searchParams.get("sig") ?? "";
+  const relativePath = decodeURIComponent(parsed.pathname.replace(/^\/media\//, ""));
+  return { relativePath, expires, sig };
+}
+
+test("多根：castToDevice 用 ~rootB 虚拟路径签名，跨根篡改无法通过校验", async () => {
+  const harness = createMultiRootHarness();
+  try {
+    harness.devices.online.add("app1");
+    const result = await harness.coordinator.castToDevice("app1", harness.virtualB, { subtitleMode: "off" });
+    assert.equal(result.actualRelPath, harness.virtualB);
+    const call = harness.devices.playCalls[0];
+    const parsed = parseMediaUrl(call.url);
+    assert.equal(parsed.relativePath, harness.virtualB);
+    assert.equal(securityModule.verifyMediaPath(SIGNING_KEY, parsed.relativePath, parsed.expires, parsed.sig), true);
+    // 把路径换成另一根的同名文件，签名必须失效
+    const tampered = parsed.relativePath.replace(/b\.mp4$/, "a.mp4");
+    assert.equal(securityModule.verifyMediaPath(SIGNING_KEY, tampered, parsed.expires, parsed.sig), false);
+    // 跨根路径越界仍按既有文案拒绝
+    await assert.rejects(
+      () => harness.coordinator.castToDevice("app1", "~" + harness.specs[0].id + "/../b.mp4", { subtitleMode: "off" }),
+      (error) => error instanceof ConsoleActionError && error.message === "路径非法",
+    );
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("多根：跨根队列第一集结束后自动连播第二根的视频", async () => {
+  await withQueueDelay(1, async () => {
+    const harness = createMultiRootHarness();
+    try {
+      harness.coordinator.bind();
+      harness.devices.online.add("app1");
+      await harness.coordinator.queueAdd("app1", { path: harness.virtualA, subtitleMode: "off" });
+      harness.coordinator.handleTvStatus("app1", { state: "playing", positionMs: 0, durationMs: 1000 });
+      await harness.coordinator.queueAdd("app1", { path: harness.virtualB, subtitleMode: "off" });
+      assert.equal(harness.devices.playCalls.length, 1);
+      assert.equal(parseMediaUrl(harness.devices.playCalls[0].url).relativePath, harness.virtualA);
+      harness.devices.onPlaybackEnded("app1");
+      await sleep(150);
+      assert.equal(harness.devices.playCalls.length, 2);
+      assert.equal(parseMediaUrl(harness.devices.playCalls[1].url).relativePath, harness.virtualB);
+      const queue = harness.coordinator.listQueues()[0];
+      assert.equal(queue.currentIndex, 1);
+      assert.deepEqual(
+        queue.items.map((item) => item.path),
+        [harness.virtualA, harness.virtualB],
+      );
+    } finally {
+      harness.dispose();
+    }
+  });
+});
+
+test("多根：listHistory 对两根下的记录反算各自虚拟路径", async () => {
+  const harness = createMultiRootHarness();
+  try {
+    harness.devices.online.add("app1");
+    harness.dlna.online.add("d1");
+    await harness.coordinator.castToDevice("app1", harness.virtualA, { subtitleMode: "off" });
+    harness.coordinator.handleTvStatus("app1", { state: "playing", positionMs: 10_000, durationMs: 600_000 });
+    await harness.coordinator.castToDevice("d1", harness.virtualB, { subtitleMode: "off" });
+    harness.coordinator.handleTvStatus("d1", { state: "playing", positionMs: 10_000, durationMs: 600_000 });
+    const rows = harness.coordinator.listHistory();
+    const byRel = new Map(rows.map((row) => [row.relPath, row]));
+    assert.ok(byRel.has(harness.virtualA));
+    assert.ok(byRel.has(harness.virtualB));
+    assert.equal(byRel.get(harness.virtualA).name, "a.mp4");
+    assert.equal(byRel.get(harness.virtualB).name, "b.mp4");
+    assert.equal(rows.length, 2);
+  } finally {
+    harness.dispose();
+  }
+});

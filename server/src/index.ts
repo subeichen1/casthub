@@ -346,13 +346,13 @@ export async function startServer(config: ServerConfig): Promise<ServerHandle> {
   const publicHost = host === "0.0.0.0" || host === "::" ? (lanIp ?? "127.0.0.1") : host;
   const publicBaseUrl = (explicitPublicBaseUrl || `http://${formatHostForUrl(publicHost)}:${port}`).replace(/\/+$/, "");
 
-  await registerFileRoutes(app, mediaRoot, {
+  await registerFileRoutes(app, mediaRoots, {
     consoleToken,
     mediaSigningKey,
     publicBaseUrl,
     embeddedCacheDir,
   });
-  const consoleWs = attachConsoleWs(app, devices, mediaRoot, dlna, {
+  const consoleWs = attachConsoleWs(app, devices, mediaRoots, dlna, {
     consoleToken,
     publicBaseUrl,
     mediaSigningKey,

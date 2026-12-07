@@ -19,6 +19,7 @@ import { findSubtitleCandidates, selectSubtitle } from "./subtitles";
 import { resolveAudioTrack } from "./audio-tracks";
 import { isAppEmbeddedSubtitleCodecSupported, listSubtitleTracks, resolveSubtitleTrack } from "./subtitle-tracks";
 import { ConsoleActionError } from "./console-errors";
+import { createSingleMediaRootRegistry, type MediaRootRegistry } from "./media-roots";
 
 export type SubtitleMode = "auto" | "server" | "off";
 
@@ -31,6 +32,13 @@ export interface TrackPlannerContext {
   readonly publicBaseUrl: string;
   readonly mediaSigningKey: Buffer;
   readonly embeddedCacheDir: string;
+  /** 多根注册表；缺省时按 mediaRoot 构造单根注册表，保持既有调用方零改动。 */
+  readonly mediaRoots?: MediaRootRegistry;
+}
+
+/** 统一解析上下文里的媒体根：显式注册表优先，否则退回单根包装。 */
+function resolveRoots(ctx: TrackPlannerContext): MediaRootRegistry {
+  return ctx.mediaRoots ?? createSingleMediaRootRegistry(ctx.mediaRoot);
 }
 
 export interface DlnaSubtitlePlan {
@@ -92,14 +100,15 @@ export async function prepareAppSubtitlePlan(
   target: string,
   mode: SubtitleMode,
   requestedTrackId: string | undefined,
-  realRoot: string,
+  _realRoot: string,
 ): Promise<AppSubtitlePlan> {
   if (mode === "off") return { subtitle: { source: "off" } };
   if (!requestedTrackId || requestedTrackId === "auto") {
     // APP 的 ExoPlayer 能自动选中内嵌轨；但外挂字幕不在媒体容器里，auto 必须由中枢显式下发，
     // 否则只有外挂字幕的视频在“自动”模式下不会显示任何字幕。
     if (mode === "auto") {
-      const list = await listSubtitleTracks(target, ctx.mediaRoot);
+      const roots = resolveRoots(ctx);
+      const list = await listSubtitleTracks(target, roots);
       // 有 ExoPlayer 能解码的内嵌轨时交给它自动选；内嵌轨全是 PGS/DVB 等图片字幕时，
       // ExoPlayer 不会选中任何字幕，此时必须回退到外挂字幕。
       const hasAppSupportedEmbedded = list.tracks.some((track) => track.source === "embedded" && track.supports.app);
@@ -107,12 +116,12 @@ export async function prepareAppSubtitlePlan(
         ? undefined
         : list.tracks.find((track) => track.source === "external" && track.supports.app);
       if (autoExternal) {
-        const resolved = await resolveSubtitleTrack(target, ctx.mediaRoot, autoExternal.id);
+        const resolved = await resolveSubtitleTrack(target, roots, autoExternal.id);
         if (resolved?.source === "external") {
           return {
             subtitle: {
               source: "external",
-              url: buildSubtitleUrl(ctx.publicBaseUrl, realRoot, resolved.candidate.path, ctx.mediaSigningKey),
+              url: buildSubtitleUrl(ctx.publicBaseUrl, roots, resolved.candidate.path, ctx.mediaSigningKey),
               mimeType: APP_EXTERNAL_SUBTITLE_MIME,
               language: resolved.candidate.language ?? undefined,
               title: path.basename(resolved.candidate.path),
@@ -123,7 +132,8 @@ export async function prepareAppSubtitlePlan(
     }
     return {};
   }
-  const resolved = await resolveSubtitleTrack(target, ctx.mediaRoot, requestedTrackId);
+  const roots = resolveRoots(ctx);
+  const resolved = await resolveSubtitleTrack(target, roots, requestedTrackId);
   if (!resolved) throw new ConsoleActionError("字幕轨不存在或已失效");
   if (resolved.source === "external") {
     const format = resolved.candidate.format;
@@ -133,7 +143,7 @@ export async function prepareAppSubtitlePlan(
     return {
       subtitle: {
         source: "external",
-        url: buildSubtitleUrl(ctx.publicBaseUrl, realRoot, resolved.candidate.path, ctx.mediaSigningKey),
+        url: buildSubtitleUrl(ctx.publicBaseUrl, roots, resolved.candidate.path, ctx.mediaSigningKey),
         mimeType: APP_EXTERNAL_SUBTITLE_MIME,
         language: resolved.candidate.language ?? undefined,
         title: path.basename(resolved.candidate.path),
@@ -169,10 +179,11 @@ async function prepareExplicitDlnaSubtitlePlan(
   realRoot: string,
   audioStreamIndex?: number,
 ): Promise<DlnaSubtitlePlan> {
-  const resolved = await resolveSubtitleTrack(target, ctx.mediaRoot, requestedTrackId);
+  const roots = resolveRoots(ctx);
+  const resolved = await resolveSubtitleTrack(target, roots, requestedTrackId);
   if (!resolved) throw new ConsoleActionError("字幕轨不存在或已失效");
   if (resolved.source === "external") {
-    const externalUrl = buildSubtitleUrl(ctx.publicBaseUrl, realRoot, resolved.candidate.path, ctx.mediaSigningKey);
+    const externalUrl = buildSubtitleUrl(ctx.publicBaseUrl, roots, resolved.candidate.path, ctx.mediaSigningKey);
     // 外挂字幕需要电视通过 HEAD 的 CaptionInfo.sec 发现；subtitles=0 会连同该响应头一起禁用，
     // 因此这里不能简单加 withSubtitleFlag，否则 Samsung 等电视虽然收到 DIDL 也拿不到字幕。
     // 但视频文件自带内嵌字幕时，电视可能同时渲染内嵌轨和外挂轨（重复字幕）。
@@ -268,11 +279,15 @@ async function prepareExplicitDlnaSubtitlePlan(
   );
 }
 
-async function externalSubtitleUrl(ctx: TrackPlannerContext, target: string, realRoot: string): Promise<string | null> {
+async function externalSubtitleUrl(
+  ctx: TrackPlannerContext,
+  target: string,
+  _realRoot: string,
+): Promise<string | null> {
   try {
     const candidates = await findSubtitleCandidates(target, { refresh: true });
     const selected = selectSubtitle(candidates);
-    return selected ? buildSubtitleUrl(ctx.publicBaseUrl, realRoot, selected.path, ctx.mediaSigningKey) : null;
+    return selected ? buildSubtitleUrl(ctx.publicBaseUrl, resolveRoots(ctx), selected.path, ctx.mediaSigningKey) : null;
   } catch (error) {
     // 字幕不可用不阻断视频投屏。
     console.error(`[console] 字幕选择失败: ${(error as Error).message}`);
@@ -319,7 +334,7 @@ async function prepareExternalDlnaSubtitlePlan(
   ctx: TrackPlannerContext,
   target: string,
   mediaUrl: string,
-  realRoot: string,
+  _realRoot: string,
   audioStreamIndex: number | undefined,
   warningIfNone: string,
 ): Promise<DlnaSubtitlePlan> {
@@ -339,7 +354,7 @@ async function prepareExternalDlnaSubtitlePlan(
   if (audioStreamIndex === undefined) {
     return {
       mediaUrl,
-      subtitleUrl: buildSubtitleUrl(ctx.publicBaseUrl, realRoot, selected.path, ctx.mediaSigningKey),
+      subtitleUrl: buildSubtitleUrl(ctx.publicBaseUrl, resolveRoots(ctx), selected.path, ctx.mediaSigningKey),
     };
   }
   try {

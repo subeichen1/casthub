@@ -1,11 +1,8 @@
 // 投屏前字幕轨清单：合并内嵌字幕与外挂字幕，供控制台选择。
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
-import {
-  detectEmbeddedSubtitleTools,
-  type EmbeddedSubtitleTrack,
-  probeEmbeddedSubtitles,
-} from "./embedded-subtitles";
+import { detectEmbeddedSubtitleTools, type EmbeddedSubtitleTrack, probeEmbeddedSubtitles } from "./embedded-subtitles";
+import { createSingleMediaRootRegistry, type MediaRootRegistry } from "./media-roots";
 import { findSubtitleCandidates, type SubtitleCandidate } from "./subtitles";
 
 export type SubtitleTrackSource = "embedded" | "external";
@@ -43,16 +40,7 @@ export interface SubtitleTrackOption {
  * 官方独立字幕支持 SubRip、WebVTT、TTML、SSA/ASS；mov_text 由 MP4 提取器转成 SubRip。
  * PGS/VobSub/DVB 等图片字幕没有对应解码器，不能在 APP 端选择。
  */
-const APP_SUPPORTED_EMBEDDED_CODECS = new Set([
-  "ass",
-  "mov_text",
-  "srt",
-  "ssa",
-  "subrip",
-  "ttml",
-  "vtt",
-  "webvtt",
-]);
+const APP_SUPPORTED_EMBEDDED_CODECS = new Set(["ass", "mov_text", "srt", "ssa", "subrip", "ttml", "vtt", "webvtt"]);
 
 export function isAppEmbeddedSubtitleCodecSupported(codecName: string): boolean {
   const codec = codecName.trim().toLowerCase().replace(/-/g, "_");
@@ -156,6 +144,34 @@ function decodeExternalTrackId(trackId: string): string | null {
   }
 }
 
+/** 统一把单根字符串与多根注册表归一化，单根行为与旧实现逐字节一致。 */
+function toRegistry(mediaRoot: string | MediaRootRegistry): MediaRootRegistry {
+  return typeof mediaRoot === "string" ? createSingleMediaRootRegistry(mediaRoot) : mediaRoot;
+}
+
+/**
+ * 计算外挂字幕相对媒体根的路径。
+ * 单根模式与旧实现完全一致；多根模式额外要求字幕真实路径仍落在 videoPath 所属的同一个根内，
+ * 避免 ~rootA 的视频把 ~rootB 的同名同路径字幕串进来。
+ */
+async function externalRelativePath(
+  registry: MediaRootRegistry,
+  realRoot: string,
+  videoPath: string,
+  candidatePath: string,
+): Promise<{ rootId: string; relativePath: string } | null> {
+  if (!registry.isMultiRoot) {
+    const relativePath = relativeToRoot(realRoot, await canonicalPath(candidatePath));
+    return relativePath ? { rootId: registry.primaryRoot.id, relativePath } : null;
+  }
+  // 多根模式下不能用主根做 path.relative：字幕可能位于别的根，必须交给注册表按根归属判定。
+  const videoResolution = await registry.resolveReal(videoPath);
+  if (!videoResolution) return null;
+  const candidateResolution = await registry.resolveReal(candidatePath);
+  if (!candidateResolution || candidateResolution.root.id !== videoResolution.root.id) return null;
+  return { rootId: candidateResolution.root.id, relativePath: candidateResolution.relativePath };
+}
+
 function relativeToRoot(realRoot: string, filePath: string): string | null {
   const relative = path.relative(realRoot, path.resolve(filePath)).replace(/\\/g, "/");
   return relative && !relative.startsWith("../") && !path.isAbsolute(relative) ? relative : null;
@@ -177,10 +193,11 @@ async function canonicalPath(filePath: string): Promise<string> {
 /** 生成可展示的字幕轨清单；探测失败不抛异常。 */
 export async function listSubtitleTracks(
   videoPath: string,
-  mediaRoot: string,
+  mediaRoot: string | MediaRootRegistry,
 ): Promise<SubtitleTrackList> {
   const tools = await detectEmbeddedSubtitleTools();
-  const realRoot = await canonicalPath(mediaRoot);
+  const registry = toRegistry(mediaRoot);
+  const realRoot = await canonicalPath(registry.primaryRoot.realPath);
   const [probe, candidates] = await Promise.all([
     probeEmbeddedSubtitles(videoPath),
     findSubtitleCandidates(videoPath, { refresh: true }),
@@ -223,11 +240,11 @@ export async function listSubtitleTracks(
   }
 
   for (const candidate of candidates) {
-    const relativePath = relativeToRoot(realRoot, await canonicalPath(candidate.path));
-    if (!relativePath) continue;
+    const located = await externalRelativePath(registry, realRoot, videoPath, candidate.path);
+    if (!located) continue;
     const appSupported = candidate.format !== "smi" && candidate.format !== "sub";
     tracks.push({
-      id: externalTrackId(relativePath),
+      id: externalTrackId(registry.formatVirtualPath(located.rootId, located.relativePath)),
       source: "external",
       kind: "text",
       label: externalLabel(candidate),
@@ -273,7 +290,7 @@ export async function listSubtitleTracks(
 /** 把前端提交的轨道 ID 解析成实际内嵌轨或外挂文件；无效时返回 null。 */
 export async function resolveSubtitleTrack(
   videoPath: string,
-  mediaRoot: string,
+  mediaRoot: string | MediaRootRegistry,
   trackId: string,
 ): Promise<ResolvedSubtitleTrack | null> {
   if (trackId.startsWith("embedded:")) {
@@ -283,15 +300,25 @@ export async function resolveSubtitleTrack(
     const track = probe.tracks.find((item) => item.streamIndex === streamIndex);
     return track ? { source: "embedded", track } : null;
   }
-  const relativePath = decodeExternalTrackId(trackId);
-  if (!relativePath) return null;
+  const decodedPath = decodeExternalTrackId(trackId);
+  if (!decodedPath) return null;
+  const registry = toRegistry(mediaRoot);
+  const realRoot = await canonicalPath(registry.primaryRoot.realPath);
+  // 多根模式下 trackId 编码的是 "~<rootId>/<rel>" 虚拟路径，需要先拆出根内相对路径再比对。
+  const parsed = registry.parseVirtualPath(decodedPath);
+  if (!parsed) return null;
+  if (registry.isMultiRoot) {
+    // 多根模式下 trackId 必须指向视频所属的同一个根，跨根 ID 一律视为失效。
+    const videoResolution = await registry.resolveReal(videoPath);
+    if (!videoResolution || parsed.rootId !== videoResolution.root.id) return null;
+  }
+  const relativePath = parsed.relativePath;
   const candidates = await findSubtitleCandidates(videoPath, { refresh: true });
-  const realRoot = await canonicalPath(mediaRoot);
   const candidate = (
     await Promise.all(
       candidates.map(async (item) => ({
         item,
-        relative: relativeToRoot(realRoot, await canonicalPath(item.path)),
+        relative: (await externalRelativePath(registry, realRoot, videoPath, item.path))?.relativePath ?? null,
       })),
     )
   ).find((entry) => entry.relative === relativePath)?.item;

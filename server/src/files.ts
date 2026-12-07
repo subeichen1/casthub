@@ -1,10 +1,11 @@
 // 文件浏览（/api/files）与流服务（/media，含手写 Range 处理）
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Dirent } from "node:fs";
-import * as fs from "node:fs";
+import type * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import type { MediaFileEntry } from "./types";
+import { createSingleMediaRootRegistry, type MediaRootRegistry } from "./media-roots";
 import { MEDIA_URL_TTL_MS, safeTokenEquals, signMediaPath, verifyMediaPath } from "./security";
 import { markEmbeddedCacheAccessed } from "./embedded-subtitles";
 import {
@@ -81,11 +82,16 @@ export async function findSubtitleForVideo(videoPath: string): Promise<string | 
 /** 生成带签名、可被 DLNA 电视直接 GET 的 /api/subtitle URL。 */
 export function buildSubtitleUrl(
   publicBaseUrl: string,
-  mediaRoot: string,
+  mediaRoot: string | MediaRootRegistry,
   subtitlePath: string,
   signingKey: Buffer,
 ): string {
-  const rel = path.relative(mediaRoot, subtitlePath).split(path.sep).join("/");
+  // 多根模式必须按虚拟路径（~<rootId>/<rel>）签名，否则 /api/subtitle 无法反查到所属根。
+  const rel =
+    typeof mediaRoot === "string"
+      ? path.relative(mediaRoot, subtitlePath).split(path.sep).join("/")
+      : mediaRoot.toVirtualPath(subtitlePath);
+  if (rel === null) throw new Error("字幕文件不在任何媒体根目录内: " + subtitlePath);
   const expires = Date.now() + MEDIA_URL_TTL_MS;
   const signature = signMediaPath(signingKey, rel, expires);
   return `${publicBaseUrl}/api/subtitle?path=${encodeURIComponent(rel)}&expires=${expires}&sig=${encodeURIComponent(signature)}`;
@@ -147,12 +153,68 @@ interface SearchCollection {
   truncated: boolean;
 }
 
-/** 在 target 下按关键词做有界迭代搜索；只返回相对 mediaRoot 的条目路径。 */
+/** 搜索预算；多根模式按在线根数均分全局配额后逐根传入。 */
+interface SearchLimits {
+  maxDepth: number;
+  maxVisitedDirs: number;
+  maxScannedEntries: number;
+  maxResults: number;
+}
+
+const DEFAULT_SEARCH_LIMITS: SearchLimits = {
+  maxDepth: MAX_SEARCH_DEPTH,
+  maxVisitedDirs: MAX_SEARCH_VISITED_DIRS,
+  maxScannedEntries: MAX_SEARCH_SCANNED_ENTRIES,
+  maxResults: MAX_SEARCH_RESULTS,
+};
+
+/** 目录列表统一排序：目录优先，其次按名称与路径做中文数字序比较。 */
+function sortEntries(entries: MediaFileEntry[]): MediaFileEntry[] {
+  return entries.sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    const byName = a.name.localeCompare(b.name, "zh-CN", { numeric: true });
+    if (byName !== 0) return byName;
+    return a.path.localeCompare(b.path, "zh-CN", { numeric: true });
+  });
+}
+
+/** 只对当前页的文件取 stat，避免大目录下逐项系统调用。 */
+async function fillEntrySizes(
+  page: MediaFileEntry[],
+  fullPathByEntryPath: Map<string, string>,
+  fallbackDir: string | null,
+): Promise<void> {
+  await Promise.all(
+    page
+      .filter((entry) => !entry.isDir)
+      .map(async (entry) => {
+        const fullPath =
+          fullPathByEntryPath.get(entry.path) ?? (fallbackDir ? path.join(fallbackDir, entry.name) : null);
+        if (!fullPath) {
+          entry.size = 0;
+          return;
+        }
+        try {
+          const itemStat = await fsp.stat(fullPath);
+          entry.size = itemStat.isFile() ? itemStat.size : 0;
+        } catch {
+          entry.size = 0;
+        }
+      }),
+  );
+}
+
+/**
+ * 在 target 下按关键词做有界迭代搜索；返回的条目路径由 formatPath 决定
+ * （单根为相对 mediaRoot 的路径，多根为 "~<rootId>/<rel>" 虚拟路径）。
+ */
 async function searchEntries(
   root: string,
   target: string,
   rootDirents: Dirent[],
   terms: string[],
+  limits: SearchLimits,
+  formatPath: (relativePath: string) => string,
 ): Promise<SearchCollection> {
   const entries: MediaFileEntry[] = [];
   const fullPaths = new Map<string, string>();
@@ -163,7 +225,7 @@ async function searchEntries(
 
   const scan = (dir: string, depth: number, dirents: Dirent[]): boolean => {
     for (const dirent of dirents) {
-      if (scannedEntries >= MAX_SEARCH_SCANNED_ENTRIES) {
+      if (scannedEntries >= limits.maxScannedEntries) {
         truncated = true;
         return true;
       }
@@ -173,15 +235,16 @@ async function searchEntries(
       const relative = path.relative(target, full).split(path.sep).join("/").toLowerCase();
       if (terms.every((term) => relative.includes(term))) {
         const entry = toEntry(root, full, dirent.name, dirent.isDirectory(), 0);
+        entry.path = formatPath(entry.path);
         entries.push(entry);
         fullPaths.set(entry.path, full);
-        if (entries.length >= MAX_SEARCH_RESULTS) {
+        if (entries.length >= limits.maxResults) {
           truncated = true;
           return true;
         }
       }
       if (dirent.isDirectory()) {
-        if (depth >= MAX_SEARCH_DEPTH) {
+        if (depth >= limits.maxDepth) {
           truncated = true;
           continue;
         }
@@ -193,7 +256,7 @@ async function searchEntries(
 
   if (scan(target, 0, rootDirents)) return { entries, fullPaths, truncated };
   for (let index = 0; index < pending.length; index += 1) {
-    if (visitedDirs >= MAX_SEARCH_VISITED_DIRS) {
+    if (visitedDirs >= limits.maxVisitedDirs) {
       truncated = true;
       break;
     }
@@ -313,12 +376,45 @@ async function sendFileWithRange(
 
 export async function registerFileRoutes(
   app: FastifyInstance,
-  mediaRoot: string,
+  mediaRootOrRegistry: string | MediaRootRegistry,
   options: FileRouteOptions,
 ): Promise<void> {
-  const rootReal = await fsp.realpath(mediaRoot);
+  const registry =
+    typeof mediaRootOrRegistry === "string" ? createSingleMediaRootRegistry(mediaRootOrRegistry) : mediaRootOrRegistry;
   await fsp.mkdir(options.embeddedCacheDir, { recursive: true });
   const embeddedRootReal = await fsp.realpath(options.embeddedCacheDir);
+
+  /** /api/files 的增量元数据；既有 entries/total/hasMore 字段保持原样。 */
+  const rootMeta = () => ({
+    isMultiRoot: registry.isMultiRoot,
+    roots: registry.roots.map((root) => ({
+      id: root.id,
+      name: root.name,
+      virtualPath: registry.formatVirtualPath(root.id, ""),
+    })),
+  });
+
+  app.get("/api/media-roots", async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!consoleAuthorized(request, options)) {
+      return reply.code(401).send({ error: "unauthorized" });
+    }
+    return reply.send({
+      isMultiRoot: registry.isMultiRoot,
+      roots: registry.roots.map((root) => ({
+        id: root.id,
+        name: root.name,
+        path: root.path,
+        virtualPath: registry.formatVirtualPath(root.id, ""),
+      })),
+      offlineRoots: registry.offlineRoots.map((root) => ({
+        id: root.id,
+        name: root.name,
+        path: root.path,
+        reason: root.reason,
+      })),
+    });
+  });
+
   app.get("/api/files", async (request: FastifyRequest, reply: FastifyReply) => {
     if (!consoleAuthorized(request, options)) {
       return reply.code(401).send({ error: "unauthorized" });
@@ -330,68 +426,129 @@ export async function registerFileRoutes(
     const limit = Math.min(500, Math.max(1, Number.parseInt(query.limit ?? "200", 10) || 200));
     const offset = Math.max(0, Number.parseInt(query.offset ?? "0", 10) || 0);
 
-    const target = await resolveWithinReal(mediaRoot, raw);
-    if (!target) {
+    const searchMode = searchQuery.length > 0;
+    let entries: MediaFileEntry[] = [];
+    const fullPathByEntryPath = new Map<string, string>();
+    let truncated = false;
+
+    // 多根顶层：无 q 时列出各根目录，有 q 时按根均分配额做跨根有界搜索。
+    if (registry.isMultiRoot && raw === "") {
+      if (!searchMode) {
+        for (const root of registry.roots) {
+          entries.push({
+            name: root.name,
+            path: registry.formatVirtualPath(root.id, ""),
+            isDir: true,
+            size: 0,
+            mimeType: "",
+          });
+        }
+      } else {
+        const onlineRoots = registry.roots;
+        const perRootLimits: SearchLimits = {
+          maxDepth: MAX_SEARCH_DEPTH,
+          maxVisitedDirs: Math.max(50, Math.floor(MAX_SEARCH_VISITED_DIRS / onlineRoots.length)),
+          maxScannedEntries: Math.max(1000, Math.floor(MAX_SEARCH_SCANNED_ENTRIES / onlineRoots.length)),
+          maxResults: MAX_SEARCH_RESULTS,
+        };
+        for (const root of onlineRoots) {
+          let rootDirents: Dirent[];
+          try {
+            rootDirents = await fsp.readdir(root.path, { withFileTypes: true });
+          } catch {
+            continue;
+          }
+          const found = await searchEntries(
+            root.realPath,
+            root.path,
+            rootDirents,
+            searchTerms,
+            perRootLimits,
+            (relativePath) => registry.formatVirtualPath(root.id, relativePath),
+          );
+          if (found.truncated) truncated = true;
+          for (const entry of found.entries) {
+            entries.push(entry);
+            if (entries.length >= MAX_SEARCH_RESULTS) break;
+          }
+          for (const [entryPath, fullPath] of found.fullPaths) fullPathByEntryPath.set(entryPath, fullPath);
+          if (entries.length >= MAX_SEARCH_RESULTS) {
+            truncated = true;
+            break;
+          }
+        }
+      }
+      sortEntries(entries);
+      const topPage = entries.slice(offset, offset + limit);
+      await fillEntrySizes(topPage, fullPathByEntryPath, null);
+      return reply.send({
+        entries: topPage,
+        total: entries.length,
+        offset,
+        limit,
+        hasMore: offset + topPage.length < entries.length,
+        ...rootMeta(),
+        ...(searchMode ? { truncated } : {}),
+      });
+    }
+
+    // 语义与旧实现一致：词法越界 403 → 不存在 404 → 非目录 400 → 软链/跨根逃逸 403。
+    const lexical = registry.resolveLexical(raw);
+    if (!lexical) {
       return reply.code(403).send({ error: "forbidden" });
     }
     let stat: fs.Stats;
     try {
-      stat = await fsp.stat(target);
+      stat = await fsp.stat(lexical.targetPath);
     } catch {
       return reply.code(404).send({ error: "not found" });
     }
     if (!stat.isDirectory()) {
       return reply.code(400).send({ error: "not a directory" });
     }
+    const resolution = await registry.resolveReal(raw);
+    if (!resolution) {
+      return reply.code(403).send({ error: "forbidden" });
+    }
+    const target = resolution.targetPath;
     let dirents: Dirent[];
     try {
       dirents = await fsp.readdir(target, { withFileTypes: true });
     } catch {
       return reply.code(404).send({ error: "not found" });
     }
-    const searchMode = searchQuery.length > 0;
-    let entries: MediaFileEntry[] = [];
-    const fullPathByEntryPath = new Map<string, string>();
-    let truncated = false;
+    const formatPath = (relativePath: string) => registry.formatVirtualPath(resolution.root.id, relativePath);
     if (!searchMode) {
       for (const dirent of dirents) {
         if (dirent.name.startsWith(".") || dirent.isSymbolicLink()) continue;
         const full = path.join(target, dirent.name);
-        entries.push(toEntry(rootReal, full, dirent.name, dirent.isDirectory(), 0));
+        const entry = toEntry(resolution.root.realPath, full, dirent.name, dirent.isDirectory(), 0);
+        entry.path = formatPath(entry.path);
+        entries.push(entry);
       }
     } else {
-      const found = await searchEntries(rootReal, target, dirents, searchTerms);
+      const found = await searchEntries(
+        resolution.root.realPath,
+        target,
+        dirents,
+        searchTerms,
+        DEFAULT_SEARCH_LIMITS,
+        formatPath,
+      );
       entries = found.entries;
       truncated = found.truncated;
       for (const [entryPath, fullPath] of found.fullPaths) fullPathByEntryPath.set(entryPath, fullPath);
     }
-    entries.sort((a, b) => {
-      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-      const byName = a.name.localeCompare(b.name, "zh-CN", { numeric: true });
-      if (byName !== 0) return byName;
-      return a.path.localeCompare(b.path, "zh-CN", { numeric: true });
-    });
+    sortEntries(entries);
     const page = entries.slice(offset, offset + limit);
-    // 只对当前页的文件取 stat，避免大目录下逐项系统调用。
-    await Promise.all(
-      page
-        .filter((entry) => !entry.isDir)
-        .map(async (entry) => {
-          try {
-            const fullPath = fullPathByEntryPath.get(entry.path) ?? path.join(target, entry.name);
-            const itemStat = await fsp.stat(fullPath);
-            entry.size = itemStat.isFile() ? itemStat.size : 0;
-          } catch {
-            entry.size = 0;
-          }
-        }),
-    );
+    await fillEntrySizes(page, fullPathByEntryPath, target);
     return reply.send({
       entries: page,
       total: entries.length,
       offset,
       limit,
       hasMore: offset + page.length < entries.length,
+      ...rootMeta(),
       ...(searchMode ? { truncated } : {}),
     });
   });
@@ -405,8 +562,9 @@ export async function registerFileRoutes(
       if (!rel || !mediaAuthorized(request, rel, options)) {
         return reply.code(401).send({ error: "unauthorized" });
       }
-      const target = await resolveWithinReal(mediaRoot, rel);
-      if (!target) return reply.code(404).send({ error: "not found" });
+      const resolution = await registry.resolveReal(rel);
+      if (!resolution) return reply.code(404).send({ error: "not found" });
+      const target = resolution.targetPath;
       let stat: fs.Stats;
       try {
         stat = await fsp.stat(target);
@@ -551,9 +709,9 @@ export async function registerFileRoutes(
       let stat: fs.Stats;
       let target: string;
       try {
-        const resolved = await resolveWithinReal(mediaRoot, rel);
+        const resolved = await registry.resolveReal(rel);
         if (!resolved) return reply.code(404).send({ error: "not found" });
-        target = resolved;
+        target = resolved.targetPath;
         handle = await fsp.open(target, "r");
         stat = await handle.stat();
       } catch {
@@ -629,7 +787,7 @@ export async function registerFileRoutes(
           if (selected) {
             reply.header(
               "CaptionInfo.sec",
-              buildSubtitleUrl(options.publicBaseUrl, rootReal, selected.path, options.mediaSigningKey),
+              buildSubtitleUrl(options.publicBaseUrl, registry, selected.path, options.mediaSigningKey),
             );
           }
         }

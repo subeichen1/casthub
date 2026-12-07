@@ -5,8 +5,9 @@ import { resolveAudioTrack } from "./audio-tracks";
 import { ConsoleActionError } from "./console-errors";
 import type { DeviceManager } from "./devices";
 import type { DlnaService } from "./dlna";
-import { mimeTypeOf, resolveWithin, resolveWithinReal } from "./files";
+import { mimeTypeOf } from "./files";
 import { type HistoryEntry, type HistoryRecorder, validResumePosition } from "./history";
+import { createSingleMediaRootRegistry, type MediaRootRegistry } from "./media-roots";
 import { PlayQueue, type QueueView } from "./play-queue";
 import { MEDIA_URL_TTL_MS, signMediaPath } from "./security";
 import {
@@ -70,6 +71,8 @@ export interface CastCoordinatorDeps {
   mediaRoot: string;
   /** 媒体库真实路径；plannerCtx.realMediaRoot 与之同源，投屏时仍按既有逻辑实时 realpath。 */
   realMediaRoot: string;
+  /** 多根注册表；缺省时按 mediaRoot 构造单根注册表，保持既有调用方零改动。 */
+  readonly mediaRoots?: MediaRootRegistry;
   plannerCtx: TrackPlannerContext;
   publicBaseUrl: string;
   mediaSigningKey: Buffer;
@@ -111,6 +114,7 @@ export interface CastCoordinator {
 
 export function createCastCoordinator(deps: CastCoordinatorDeps): CastCoordinator {
   const { devices, dlna, history, mediaRoot, plannerCtx, emit } = deps;
+  const roots = deps.mediaRoots ?? createSingleMediaRootRegistry(mediaRoot);
 
   const pendingSeeks = new Map<string, number>();
   const pendingStartTimers = new Map<string, { token: number; timer: NodeJS.Timeout }>();
@@ -133,8 +137,9 @@ export function createCastCoordinator(deps: CastCoordinatorDeps): CastCoordinato
     relPath: string,
     castOptions: CastToDeviceOptions = {},
   ): Promise<CastToDeviceResult | null> => {
-    const target = await resolveWithinReal(mediaRoot, relPath);
-    if (!target) throw new ConsoleActionError("路径非法");
+    const resolution = await roots.resolveReal(relPath);
+    if (!resolution) throw new ConsoleActionError("路径非法");
+    const target = resolution.targetPath;
     let stat: fs.Stats;
     try {
       stat = await fs.promises.stat(target);
@@ -143,8 +148,9 @@ export function createCastCoordinator(deps: CastCoordinatorDeps): CastCoordinato
     }
     if (!stat.isFile()) throw new ConsoleActionError("只能投屏文件");
     if (!devices.has(deviceId) && !dlna.has(deviceId)) throw new ConsoleActionError("设备不存在");
-    const realRoot = await fs.promises.realpath(mediaRoot);
-    const actualRelPath = path.relative(realRoot, target).replace(/\\/g, "/");
+    // 单根时为普通相对路径，多根时自动带 "~<rootId>/" 前缀，签名与 URL 因此天然按根隔离。
+    const realRoot = resolution.root.realPath;
+    const actualRelPath = resolution.virtualPath;
     const epoch = nextCastEpoch(deviceId);
     const expires = Date.now() + MEDIA_URL_TTL_MS;
     const signature = signMediaPath(deps.mediaSigningKey, actualRelPath, expires);
@@ -310,20 +316,20 @@ export function createCastCoordinator(deps: CastCoordinatorDeps): CastCoordinato
 
   /** 队列加入前校验：路径必须位于媒体库内、是存在的视频文件。 */
   const resolveQueueVideo = async (relPath: string): Promise<{ path: string; name: string }> => {
-    const lexical = resolveWithin(mediaRoot, relPath);
+    const lexical = roots.resolveLexical(relPath);
     if (!lexical) throw new ConsoleActionError("路径非法");
     let stat: fs.Stats;
     try {
-      stat = await fs.promises.stat(lexical);
+      stat = await fs.promises.stat(lexical.targetPath);
     } catch {
       throw new ConsoleActionError("文件不存在");
     }
-    const target = await resolveWithinReal(mediaRoot, relPath);
-    if (!target) throw new ConsoleActionError("路径非法");
+    const resolution = await roots.resolveReal(relPath);
+    if (!resolution) throw new ConsoleActionError("路径非法");
+    const target = resolution.targetPath;
     if (!stat.isFile()) throw new ConsoleActionError("只能把视频加入队列");
     if (!mimeTypeOf(target).startsWith("video/")) throw new ConsoleActionError("只能把视频加入队列");
-    const realRoot = await fs.promises.realpath(mediaRoot);
-    const actualRelPath = path.relative(realRoot, target).replace(/\\/g, "/");
+    const actualRelPath = resolution.virtualPath;
     if (!actualRelPath || actualRelPath.startsWith("../")) throw new ConsoleActionError("路径非法");
     return { path: actualRelPath, name: path.basename(target) };
   };
@@ -381,11 +387,11 @@ export function createCastCoordinator(deps: CastCoordinatorDeps): CastCoordinato
     const relPath = String(msg.path ?? "");
     // 清空前先做轻量预检，路径非法/文件不存在时不能丢掉用户已有队列。
     if ((devices.has(deviceId) || dlna.has(deviceId)) && (playQueue.get(deviceId)?.items.length ?? 0) > 0) {
-      const preflight = await resolveWithinReal(mediaRoot, relPath);
+      const preflight = await roots.resolveReal(relPath);
       let preflightStat: fs.Stats | null = null;
       if (preflight) {
         try {
-          preflightStat = await fs.promises.stat(preflight);
+          preflightStat = await fs.promises.stat(preflight.targetPath);
         } catch {
           preflightStat = null;
         }
