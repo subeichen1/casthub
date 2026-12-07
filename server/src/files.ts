@@ -460,7 +460,7 @@ export async function registerFileRoutes(
           }
           const found = await searchEntries(
             root.realPath,
-            root.path,
+            root.realPath,
             rootDirents,
             searchTerms,
             perRootLimits,
