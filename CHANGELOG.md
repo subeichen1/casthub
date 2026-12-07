@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-07
+
+### 安全与修复
+
+- 修复多根目录顶层跨根搜索在 Windows 8.3 短路径临时目录下失效的问题：`searchEntries` 的根路径与目标路径统一使用 `root.realPath`，避免 `path.relative` 在长短路径混用时算出 `../../RUNNER~1/...` 逃逸导致搜索结果被丢弃（该问题曾使 v0.5.0 的 Release 流水线在 Windows runner 上失败）。
+
 ## [0.5.0] - 2026-12-07
 
 ### 新增与改进
@@ -222,7 +228,8 @@
 - DLNA 设备发现与控制、`config.json` 配置、Electron 便携版。
 - 仓库清理与安全审查、MIT LICENSE、GitHub Actions CI 与发布流程。
 
-[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/subeichen1/casthub/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/subeichen1/casthub/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/subeichen1/casthub/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/subeichen1/casthub/compare/v0.4.0...v0.4.1
