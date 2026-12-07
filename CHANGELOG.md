@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
+### 新增与改进
+
+- 支持多 `MEDIA_DIR` 根目录：新增 `server/src/media-roots.ts`（`MediaRootRegistry`）与 `~<rootId>/<relPath>` 统一虚拟路径模型；支持通过 `config.json` 的 `mediaDirs` 数组（纯路径字符串或 `{ id, name, path }` 对象）与 `MEDIA_DIRS` 环境变量（JSON 数组或平台原生 `path.delimiter` 分隔）配置最多 32 个媒体目录，确定性 `rootId` 与数组顺序解耦。
+- 明确五级媒体目录配置优先级：`MEDIA_DIRS` > `MEDIA_DIR` > `config.json` `mediaDirs` > `config.json` `mediaDir` > 默认目录，单根模式保持 100% 向后兼容。
+- 多根离线盘容错：配置多个根目录时，缺失或未挂载目录自动记为离线并跳过（不自动 `mkdir` 建空目录），只要至少 1 个根目录在线即可正常启动且保持虚拟路径形态稳定。
+- 新增只读接口 `GET /api/media-roots` 与 Web 控制台设置页「媒体目录（只读）」面板；升级多根顶层目录浏览、面包屑友好根名映射与顶层跨根有界公平配额搜索；播放队列、字幕轨与历史记录续播全面支持跨根目录无缝联动。
+
+### 安全与修复
+
+- 强化多根目录路径与签名隔离：HMAC 签名自动覆盖 `~<rootId>/` 虚拟路径防止跨根篡改（返回 `401`）；外挂字幕 `trackId` 纳入虚拟路径隔离避免跨根同名 `.srt` 串轨；`resolveReal` 严格按目标单根做 `realpath` 双侧比对，拦截跨根软链 / Windows Junction 逃逸。
+- 加固 `GET /api/files` 路径检查顺序为 `resolveLexical(403) → lstat(404) → resolveReal(403) → stat.isDirectory(400)`，不跟随软链探测目标，避免向外部暴露指向根外文件的软链类型。
+
+### 文档与仓库
+
+- 新增 25 项多根目录单元测试（`test-media-roots.mjs` 19 项 + `test-track-planner.mjs` 3 项 + `test-cast-coordinator.mjs` 3 项，`npm run test:unit` 增至 78 项）与 `npm run e2e-multi-roots` 8 场景全链路端到端测试（`e2e:all` 增至 18 套）。
+- 同步更新 `README.md` 与 `PROTOCOL.md` 中的多根目录配置说明、虚拟路径协议与测试基线文档。
+
 ## [0.4.2] - 2026-12-06
 
 ### 新增与改进
@@ -203,7 +222,8 @@
 - DLNA 设备发现与控制、`config.json` 配置、Electron 便携版。
 - 仓库清理与安全审查、MIT LICENSE、GitHub Actions CI 与发布流程。
 
-[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/subeichen1/casthub/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/subeichen1/casthub/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/subeichen1/casthub/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/subeichen1/casthub/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/subeichen1/casthub/compare/v0.3.7...v0.4.0

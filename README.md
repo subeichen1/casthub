@@ -19,7 +19,7 @@ CastHub 是一个开源的局域网投屏工具，由 **PC 中枢、浏览器控
 
 ![CastHub 浏览器控制台](docs/console-playing.png)
 
-> 当前版本：**v0.4.2**。主线投屏链路已通过自动化端到端测试；DLNA 是兼容性降级路径，具体限制见 [DLNA 兼容模式](#dlna-兼容模式降级)。
+> 当前版本：**v0.5.0**。主线投屏链路已通过自动化端到端测试；DLNA 是兼容性降级路径，具体限制见 [DLNA 兼容模式](#dlna-兼容模式降级)。
 
 ## 核心特性
 
@@ -199,6 +199,7 @@ casthub/
 │   ├── src/history.ts       # 播放历史接口 + SQLite/JSON 存储
 │   ├── src/types.ts         # 共享类型：设备视图、电视状态与协议载荷
 │   ├── src/security.ts      # 控制台令牌、媒体 URL 签名与常量时间比较
+│   ├── src/media-roots.ts   # 多媒体根目录注册表（虚拟路径 ~<rootId>/<relPath>、离线容错）
 │   ├── src/play-queue.ts    # 设备无关播放队列与自动连播（DLNA + CastHub TV）
 │   ├── src/console-ws.ts    # 控制台 ↔ 中枢 WS（薄路由层，转发到下列模块）
 │   ├── src/console-errors.ts # 可直接展示给控制台的业务错误类型
@@ -220,7 +221,7 @@ casthub/
 │   ├── src/log.ts           # 按大小轮转的日志流
 │   ├── public/              # 控制台网页（原生 HTML/JS，无构建）
 │   ├── data/                # 播放历史数据库（运行时生成，已 gitignore）
-│   └── scripts/             # fake-tv / fake-dlna / e2e-* / test-* / perf-smoke / build-tv-catalog（含 e2e-tv-custom-catalog、test-tv-catalog-schema）
+│   └── scripts/             # fake-tv / fake-dlna / e2e-* / test-* / perf-smoke / build-tv-catalog（含 e2e-multi-roots、e2e-tv-custom-catalog、test-media-roots、test-tv-catalog-schema）
 ├── tv-app/                  # Android TV App（Kotlin + Media3）
 │   └── app/src/main/java/io/casthub/tv/
 │       ├── MainActivity.kt  # 配对屏：本机 WS 地址 + 8 位配对码
@@ -240,7 +241,8 @@ casthub/
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `MEDIA_DIR` | `server/media` | 媒体根目录，支持绝对路径；不存在时自动创建。 |
+| `MEDIA_DIR` | `server/media` | 媒体根目录，支持绝对路径；不存在时自动创建。单根模式下的默认配置项。 |
+| `MEDIA_DIRS` | 空 | 多媒体根目录，优先于 `MEDIA_DIR`；支持 JSON 数组或平台原生 `path.delimiter` 分隔（Linux/Docker 为 `:`，Windows 为 `;`）。详见下文「多媒体根目录」。 |
 | `DATA_DIR` | 项目根目录（桌面版为 exe 所在目录） | 历史数据根目录，实际数据库位于其下的 `data/`；优先级高于 `PORTABLE_EXECUTABLE_DIR`。 |
 | `PUBLIC_BASE_URL` | 自动探测局域网 IPv4 | 覆盖下发给电视的媒体基址，例如 `http://192.168.1.5:9420`。默认从网卡探测非回环 IPv4。 |
 | `CONSOLE_TOKEN` | 自动生成并持久化 | 控制台访问令牌；未设置时优先读取 config.json，否则写入 `CASTHUB_CONFIG_DIR/console-token.txt`。 |
@@ -258,6 +260,38 @@ casthub/
   "publicBaseUrl": "http://192.168.1.5:9420"
 }
 ```
+
+### 多媒体根目录（`mediaDirs` / `MEDIA_DIRS`）
+
+除单个 `MEDIA_DIR` 外，还可以同时挂载多个媒体根目录（最多 32 个，例如「电影盘 + 番剧盘 + 移动硬盘」）。`config.json` 用 `mediaDirs` 数组配置，元素既可以是纯路径字符串，也可以是 `{ id, name, path }` 对象：
+
+```json
+{
+  "mediaDirs": [
+    "D:\\Movies",
+    { "id": "anime", "name": "番剧盘", "path": "E:\\Anime" }
+  ]
+}
+```
+
+也可以用环境变量 `MEDIA_DIRS`（优先级高于 `config.json` 与 `MEDIA_DIR`）：
+
+```bash
+# JSON 数组（推荐，跨平台最稳妥）
+MEDIA_DIRS='["D:\\Movies", {"id":"anime","name":"番剧盘","path":"E:\\Anime"}]'
+
+# 平台原生分隔符：Linux / Docker 用冒号，Windows 用分号
+MEDIA_DIRS=/srv/movies:/srv/anime     # Linux
+set MEDIA_DIRS=D:\\Movies;E:\\Anime   # Windows
+```
+
+配置优先级（从高到低）：`MEDIA_DIRS` > `MEDIA_DIR` > `config.json` 的 `mediaDirs` > `config.json` 的 `mediaDir` > 默认目录。**只配置一个目录时行为与旧版完全一致**，无需改动任何既有配置。
+
+多根模式下有几个明确边界：
+
+- **虚拟路径**：多根统一用 `~<rootId>/<relPath>` 标识文件（如 `~movies/Action/a.mp4`），`rootId` 由目录绝对路径确定性推导，与数组顺序无关；单根模式仍是不带前缀的普通相对路径。
+- **离线盘容错**：未挂载或已拔出的目录会被记为「离线」并跳过，**不会自动创建空目录**；只要还有至少 1 个根目录在线，中枢就正常启动，其余目录的虚拟路径保持稳定，重新挂载后自动恢复。
+- **Web 端只读**：控制台「设置 → 媒体目录（只读）」只展示当前在线/离线目录与配置指引，不能通过浏览器增删目录——目录改动只能来自主机端的 `config.json` 或环境变量，重启后生效，以免网页端越权触碰主机文件系统。
 
 ## 桌面版（便携版）
 
@@ -653,8 +687,9 @@ npm run e2e-tv-release # TV release 解析：Tag 过滤 / 自动匹配 / 大小�
 npm run e2e-tv-catalog # 静态目录构建：digest / checksums / 旧数据保留
 npm run e2e-tv-network # 网络设置 / 代理 / 镜像回退 / SHA-256 / Range 续传 / 并发合并
 npm run e2e-tv-custom-catalog # 自定义外部目录：schema 合并、内置保护、未知 appId、无 SHA-256 拦截、重定向发前 SSRF 拦截
+npm run e2e-multi-roots # 多根目录：离线容错、顶层/子目录浏览、跨根搜索、同名字幕隔离、跨根连播、历史反算、签名与逃逸防线、MEDIA_DIRS 启动
 npm run e2e-security # 安全边界与历史存储恢复
-npm run test:unit   # 核心模块单元测试（track-planner / cast-coordinator / tv-catalog-schema）
+npm run test:unit   # 核心模块单元测试（media-roots / track-planner / cast-coordinator / tv-catalog-schema，共 78 项）
 npm run test:updater # 桌面自动更新器单元测试
 ```
 
@@ -673,7 +708,7 @@ curl -H "x-casthub-token: $TOKEN" http://127.0.0.1:9420/api/files
 curl -H "x-casthub-token: $TOKEN" -r 0-1023 http://127.0.0.1:9420/media/test.mp4
 ```
 
-CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执行 `npm ci`、类型检查、lint、构建、生产与开发依赖审计（`npm audit --audit-level=high`）、单元测试（`test:unit`（53 项）/ `test:updater`）和十七套 e2e（`npm run e2e:all`：App 投屏、设备配对持久化、DLNA、播放历史、字幕、内嵌字幕、字幕轨选择、音轨选择、播放队列、TV App 队列、投屏超时、电视助手、TV release、TV catalog、TV network、自定义目录、安全），并构建 Android debug APK 与执行 `lintRelease`；发布由 `.github/workflows/release.yml` 使用签名材料产出带 `checksums.txt` 的 Release。
+CI 使用 GitHub Actions（`.github/workflows/ci.yml`），在 Node.js 22 下执行 `npm ci`、类型检查、lint、构建、生产与开发依赖审计（`npm audit --audit-level=high`）、单元测试（`test:unit`（78 项）/ `test:updater`）和十八套 e2e（`npm run e2e:all`：App 投屏、设备配对持久化、DLNA、播放历史、字幕、内嵌字幕、字幕轨选择、音轨选择、播放队列、TV App 队列、多根目录、投屏超时、电视助手、TV release、TV catalog、TV network、自定义目录、安全），并构建 Android debug APK 与执行 `lintRelease`；发布由 `.github/workflows/release.yml` 使用签名材料产出带 `checksums.txt` 的 Release。
 
 ## 常见问题
 

@@ -110,11 +110,23 @@
 - `desktopInfo` 响应结构增量：`apps[]` 每项新增 `source: "builtin" | "catalog"`（控制台据此在应用下拉标注「（自定义目录）」）；顶层新增只读字段 `catalog: { mode: "default" | "custom", host: string, addedCount: number, warnings: string[] }`——`mode` 为 `default` 表示使用内置默认目录（此时 `host` 为空串），`custom` 表示使用设置页 / 环境变量指定的外部目录，`host` 为该目录的主机名，`addedCount` 为本次合并成功的外部应用数，`warnings` 为被忽略 / 被拒绝条目的中文说明。目录拉取失败时只降级为「仅内置应用 + 告警」，绝不阻断内置应用，也不影响 `releaseError` 之外的既有字段。
 - 目录与发布拉取的重定向规则：所有目录 / Release 请求使用受控 `redirect: "manual"`（最多 5 跳）。每一跳在**发出请求之前**校验目标地址：必须为 `https://`（测试环境仅允许显式开启的回环 `http://`），且不得指向私网、回环、链路本地或云元数据地址；`Authorization: Bearer <githubToken>` 仅在目标主机为 `api.github.com` 时附加，跳转到其他域名会自动剥离；重定向响应体在跟随前主动释放。非法跳转立即失败且不产生任何出站连接。
 
+## 多媒体根目录（协议增量）
+
+- 配置：`MEDIA_DIRS`（JSON 数组，或按平台原生 `path.delimiter` 分隔；Linux/Docker 为 `:`、Windows 为 `;`）> `MEDIA_DIR` > `config.json` 的 `mediaDirs` > `config.json` 的 `mediaDir` > 默认目录。`mediaDirs` 元素可为纯路径字符串或 `{ id, name, path }` 对象，最多 32 个根目录。单根模式不产生任何协议变化。
+- 虚拟路径：单根模式沿用 `<relPath>`；多根模式统一为 `~<rootId>/<relPath>`（如 `~movies/Action/a.mp4`），根目录自身为 `~<rootId>`。`rootId` 由目录绝对路径确定性推导（`<slug>_<8 位哈希>`），与 `mediaDirs` 数组顺序解耦，重启、换机路径不变时保持稳定。不带 `~` 前缀的旧路径在多根模式下按主根 `roots[0]` 兼容回退。
+- 离线容错：多根模式启动时不会创建任何目录；缺失或不可访问的根目录进入 `offlineRoots` 并被跳过，只要至少 1 个根在线即可启动，其余根目录的虚拟路径保持稳定。
+- 签名与隔离：`/media`、`/api/subtitle`、`/api/embedded-media` 的 HMAC 签名以虚拟路径（含 `~<rootId>/`）为规范化输入，因此根 A 的签名换到根 B 的同名路径会被拒（`401`）。外挂字幕 `trackId` 为 `external:` + 虚拟路径的 base64url，跨根同名 `.srt` 不会串轨；多根下字幕轨必须与视频同根。`resolveReal` 对目标路径按单根做 `realpath` 双侧比对，跨根软链 / Windows Junction 一律视为越界。
+- 历史记录：仍以文件绝对路径为主键存储，`history.list[]` 的 `relPath` 由中枢按当前注册表反算为虚拟路径（多根带 `~<rootId>/` 前缀，根外为 `null`），续播位置查找逻辑不变。
+
 ## REST
 
-`GET /api/files?path=&limit=&offset=&q=` 需要 `x-casthub-token` 或 `?token=`，返回 `{entries: [{name, path, isDir, size, mimeType}], total, offset, limit, hasMore, truncated?}`；`limit` 默认 200、最大 500。符号链接条目不会出现在列表中。列表按“文件夹优先、同类自然数字排序”排列（`zh-CN`、`numeric: true`），不同子目录中的同名项再按相对路径稳定排序。
+`GET /api/files?path=&limit=&offset=&q=` 需要 `x-casthub-token` 或 `?token=`，返回 `{entries: [{name, path, isDir, size, mimeType}], total, offset, limit, hasMore, truncated?, isMultiRoot, roots?}`；`limit` 默认 200、最大 500。符号链接条目不会出现在列表中。`isMultiRoot` 表示当前是否为多根模式；为 true 时响应附 `roots: [{id, name, virtualPath}]`，且 `path=` 为空时顶层列出各根目录（`{name: 根名称, path: "~<rootId>", isDir: true}`）。多根顶层带 `q` 时执行跨根搜索，各根按配额均分结果上限。列表按“文件夹优先、同类自然数字排序”排列（`zh-CN`、`numeric: true`），不同子目录中的同名项再按相对路径稳定排序。
+
+`path` 非法或越界时按四段式顺序返回状态码：`resolveLexical` 失败 `403` → `lstat` 不存在 `404` → `resolveReal` 为 null（指向根外的软链 / 悬空软链）`403` → 非目录 `400`。存在性判断用 `lstat` 不跟随软链，因此指向根外文件的软链返回 `403` 而非 `400`，也不会对根外目标做探测。
 
 `q` 可选，最长 128 字符；非空时按空白切分最多 8 个词项做大小写不敏感 AND 匹配（匹配候选为条目相对当前目录的 `/` 路径，含文件名与父目录名）。`q` 为空时保持原有非递归单层列表；`q` 非空时在当前目录树内执行有界递归搜索：最大深度 8、最多遍历 500 个目录、最多扫描 20000 项、最多返回 2000 条结果，仍跳过隐藏文件与符号链接。搜索模式响应额外包含 `truncated`（布尔值），任一上限导致提前停止时为 true。
+
+`GET /api/media-roots` 鉴权方式同 `/api/files`，只读返回 `{isMultiRoot, roots: [{id, name, path, virtualPath}], offlineRoots: [{id, name, path, reason}]}`；`path` 为主机侧绝对路径，`reason` 为离线原因（如 `无法访问（ENOENT）`）。Web 控制台仅只读展示该结果。
 
 `GET /api/subtitle?path=&expires=&sig=`（也支持 HEAD）使用与 `/media` 相同的 HMAC 签名或控制台令牌；支持 `.srt`、`.vtt`、`.ass`、`.ssa`、`.smi`、`.sub`（扩展名大小写不敏感），服务端解码后统一转 UTF-8 srt，返回 `application/x-subrip; charset=utf-8`，`Content-Length` 为转换后字节数。不支持的扩展名返回 415，无法解析返回 422 `{error}`。
 
