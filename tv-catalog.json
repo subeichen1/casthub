@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-08T04:45:27.551Z",
+  "generatedAt": "2026-12-10T12:21:57.488Z",
   "mirrors": [],
   "apps": {
     "casthub": {
@@ -18,26 +18,26 @@
     },
     "aerial": {
       "repo": "pengchujin/aerial-tv",
-      "tag_name": "v2.27",
-      "published_at": "2026-12-08T03:18:13Z",
+      "tag_name": "v2.28",
+      "published_at": "2026-12-10T11:08:22Z",
       "assets": [
         {
           "name": "aerial-guard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.27/aerial-guard.apk",
-          "size": 3260207,
-          "digest": "sha256:0c13246dc0fda18a8b69b9092f373994df0afafcd18d03fc5391f3c4434a77b9"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.28/aerial-guard.apk",
+          "size": 3263248,
+          "digest": "sha256:cf1a86bfd9cf3d8ef598ece6826b122a85804659a713d013740f5592650507d2"
         },
         {
           "name": "aerial-lite.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.27/aerial-lite.apk",
-          "size": 1017887,
-          "digest": "sha256:bbd7e518ecaacde1181948c410524a3bba2642dda760339ff49be541dbcf4475"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.28/aerial-lite.apk",
+          "size": 1018046,
+          "digest": "sha256:49cc03a20eda1c85ce1d5ea2869e9661e443acae7906e8c87e6097d2fded706f"
         },
         {
           "name": "aerial-standard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.27/aerial-standard.apk",
-          "size": 3260437,
-          "digest": "sha256:9c81cfdf8f8f84106ce73b82adb0ee4afeaa4b8a07f9dcdd16234d8ca22591f7"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.28/aerial-standard.apk",
+          "size": 3263444,
+          "digest": "sha256:ebdab93a68c1946dcad66493d9cc0ae42a28f59d07d46fa506ff475e148f2286"
         }
       ]
     },
