@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-10T12:21:57.488Z",
+  "generatedAt": "2026-12-14T03:00:14.819Z",
   "mirrors": [],
   "apps": {
     "casthub": {
@@ -18,26 +18,26 @@
     },
     "aerial": {
       "repo": "pengchujin/aerial-tv",
-      "tag_name": "v2.28",
-      "published_at": "2026-12-10T11:08:22Z",
+      "tag_name": "v2.29",
+      "published_at": "2026-12-13T11:40:58Z",
       "assets": [
         {
           "name": "aerial-guard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.28/aerial-guard.apk",
-          "size": 3263248,
-          "digest": "sha256:cf1a86bfd9cf3d8ef598ece6826b122a85804659a713d013740f5592650507d2"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.29/aerial-guard.apk",
+          "size": 3266740,
+          "digest": "sha256:8602f63217460cd8640e2435be974a957cf49c090e10eeaa853e04ccfc36aae6"
         },
         {
           "name": "aerial-lite.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.28/aerial-lite.apk",
-          "size": 1018046,
-          "digest": "sha256:49cc03a20eda1c85ce1d5ea2869e9661e443acae7906e8c87e6097d2fded706f"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.29/aerial-lite.apk",
+          "size": 1018237,
+          "digest": "sha256:95c82137c629fa5b5eb476f508cb1d4f0707262110090746002b384bc6740b92"
         },
         {
           "name": "aerial-standard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.28/aerial-standard.apk",
-          "size": 3263444,
-          "digest": "sha256:ebdab93a68c1946dcad66493d9cc0ae42a28f59d07d46fa506ff475e148f2286"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.29/aerial-standard.apk",
+          "size": 3266817,
+          "digest": "sha256:1209ca7f260aa29b96dd0ca056139bad0e623f0738c3ae9dee73a67aff2f1e83"
         }
       ]
     },
