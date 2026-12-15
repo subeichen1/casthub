@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-14T03:00:14.819Z",
+  "generatedAt": "2026-12-15T17:50:20.285Z",
   "mirrors": [],
   "apps": {
     "casthub": {
@@ -18,26 +18,26 @@
     },
     "aerial": {
       "repo": "pengchujin/aerial-tv",
-      "tag_name": "v2.29",
-      "published_at": "2026-12-13T11:40:58Z",
+      "tag_name": "v2.31",
+      "published_at": "2026-12-15T09:30:41Z",
       "assets": [
         {
           "name": "aerial-guard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.29/aerial-guard.apk",
-          "size": 3266740,
-          "digest": "sha256:8602f63217460cd8640e2435be974a957cf49c090e10eeaa853e04ccfc36aae6"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.31/aerial-guard.apk",
+          "size": 3269314,
+          "digest": "sha256:a245cbeda67435a578e8ec8413e29a3f25e1a715f4115fb0875009dc712a9a08"
         },
         {
           "name": "aerial-lite.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.29/aerial-lite.apk",
-          "size": 1018237,
-          "digest": "sha256:95c82137c629fa5b5eb476f508cb1d4f0707262110090746002b384bc6740b92"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.31/aerial-lite.apk",
+          "size": 1019795,
+          "digest": "sha256:9665dd3ec7f3b954c457a89ad214c4b48997497cf74f11a13cb4c965e4e6fc36"
         },
         {
           "name": "aerial-standard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.29/aerial-standard.apk",
-          "size": 3266817,
-          "digest": "sha256:1209ca7f260aa29b96dd0ca056139bad0e623f0738c3ae9dee73a67aff2f1e83"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.31/aerial-standard.apk",
+          "size": 3269512,
+          "digest": "sha256:6c794d0a3053e67841e8160c11be181fc9c4e6bd293ba6ba142e06c9028520bc"
         }
       ]
     },
