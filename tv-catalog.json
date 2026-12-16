@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-15T17:50:20.285Z",
+  "generatedAt": "2026-12-16T20:39:26.010Z",
   "mirrors": [],
   "apps": {
     "casthub": {
@@ -18,26 +18,26 @@
     },
     "aerial": {
       "repo": "pengchujin/aerial-tv",
-      "tag_name": "v2.31",
-      "published_at": "2026-12-15T09:30:41Z",
+      "tag_name": "v2.32",
+      "published_at": "2026-12-16T14:17:57Z",
       "assets": [
         {
           "name": "aerial-guard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.31/aerial-guard.apk",
-          "size": 3269314,
-          "digest": "sha256:a245cbeda67435a578e8ec8413e29a3f25e1a715f4115fb0875009dc712a9a08"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.32/aerial-guard.apk",
+          "size": 3269028,
+          "digest": "sha256:c30a9684c02ba28bf832e91c987b6788867537e15dbfe0d8813042c972bceee2"
         },
         {
           "name": "aerial-lite.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.31/aerial-lite.apk",
-          "size": 1019795,
-          "digest": "sha256:9665dd3ec7f3b954c457a89ad214c4b48997497cf74f11a13cb4c965e4e6fc36"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.32/aerial-lite.apk",
+          "size": 1020016,
+          "digest": "sha256:4a76916d6bb12a44677408a830da37554f34a5245d06193f54b8078a6f5a3cfe"
         },
         {
           "name": "aerial-standard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.31/aerial-standard.apk",
-          "size": 3269512,
-          "digest": "sha256:6c794d0a3053e67841e8160c11be181fc9c4e6bd293ba6ba142e06c9028520bc"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.32/aerial-standard.apk",
+          "size": 3269139,
+          "digest": "sha256:d9408a26a71ee0abcefd0f7b9ec831821cecbca8af2ccd71d224d5a406aed599"
         }
       ]
     },
