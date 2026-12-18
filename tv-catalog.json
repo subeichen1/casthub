@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-16T20:39:26.010Z",
+  "generatedAt": "2026-12-18T10:13:14.640Z",
   "mirrors": [],
   "apps": {
     "casthub": {
@@ -18,51 +18,51 @@
     },
     "aerial": {
       "repo": "pengchujin/aerial-tv",
-      "tag_name": "v2.32",
-      "published_at": "2026-12-16T14:17:57Z",
+      "tag_name": "v2.33",
+      "published_at": "2026-12-18T08:10:16Z",
       "assets": [
         {
           "name": "aerial-guard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.32/aerial-guard.apk",
-          "size": 3269028,
-          "digest": "sha256:c30a9684c02ba28bf832e91c987b6788867537e15dbfe0d8813042c972bceee2"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.33/aerial-guard.apk",
+          "size": 3272836,
+          "digest": "sha256:ea36dfee2c192eb4bc4aa006a52ec1d1f1c9740cfa132a1fb29df1d068bc3ee6"
         },
         {
           "name": "aerial-lite.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.32/aerial-lite.apk",
-          "size": 1020016,
-          "digest": "sha256:4a76916d6bb12a44677408a830da37554f34a5245d06193f54b8078a6f5a3cfe"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.33/aerial-lite.apk",
+          "size": 1020401,
+          "digest": "sha256:5c3b13dd679d2376117d673e189bc84cb6efae05f0ff00214707299a2ae59ac7"
         },
         {
           "name": "aerial-standard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.32/aerial-standard.apk",
-          "size": 3269139,
-          "digest": "sha256:d9408a26a71ee0abcefd0f7b9ec831821cecbca8af2ccd71d224d5a406aed599"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.33/aerial-standard.apk",
+          "size": 3273085,
+          "digest": "sha256:91e8ed8e9c68d0351b6f4fcad0a0f16b8471cc9896923138b5172858d40d8ad9"
         }
       ]
     },
     "hongguo": {
       "repo": "aston314/hongguo-tv-releases",
-      "tag_name": "v0.2.188",
-      "published_at": "2026-12-05T01:20:57Z",
+      "tag_name": "v0.2.189",
+      "published_at": "2026-12-18T04:15:29Z",
       "assets": [
         {
-          "name": "hongguo-tv-0.2.188.apk",
-          "browser_download_url": "https://github.com/aston314/hongguo-tv-releases/releases/download/v0.2.188/hongguo-tv-0.2.188.apk",
-          "size": 31060223,
-          "digest": "sha256:5e68467ba3cec407e63a4d9ba2df7b567f284ed9ae24d0d836559423cfc0a77e"
+          "name": "hongguo-tv-0.2.189.apk",
+          "browser_download_url": "https://github.com/aston314/hongguo-tv-releases/releases/download/v0.2.189/hongguo-tv-0.2.189.apk",
+          "size": 31063051,
+          "digest": "sha256:a3f00f522f463a46ef90bd6736f7e6c341569e40db5a653740fd4e7427a1b45c"
         },
         {
-          "name": "hongguo-tv-android5-0.2.188.apk",
-          "browser_download_url": "https://github.com/aston314/hongguo-tv-releases/releases/download/v0.2.188/hongguo-tv-android5-0.2.188.apk",
-          "size": 31064857,
-          "digest": "sha256:e297d16985d5fb4c158231e6cbe6cdff8bb177ad645b13af734f6f9587577f5b"
+          "name": "hongguo-tv-android5-0.2.189.apk",
+          "browser_download_url": "https://github.com/aston314/hongguo-tv-releases/releases/download/v0.2.189/hongguo-tv-android5-0.2.189.apk",
+          "size": 31068099,
+          "digest": "sha256:783e80d60161680030d373597e358cff5f5e71232138ee9b94f962f1f8ae9c9d"
         },
         {
-          "name": "hongguo-tv-mpv-0.2.188.apk",
-          "browser_download_url": "https://github.com/aston314/hongguo-tv-releases/releases/download/v0.2.188/hongguo-tv-mpv-0.2.188.apk",
-          "size": 49025000,
-          "digest": "sha256:d12df21f0ec9523d490909ee76addfeda21fd0d14c67f8ec828a25c5a4b6870f"
+          "name": "hongguo-tv-mpv-0.2.189.apk",
+          "browser_download_url": "https://github.com/aston314/hongguo-tv-releases/releases/download/v0.2.189/hongguo-tv-mpv-0.2.189.apk",
+          "size": 49027835,
+          "digest": "sha256:f92b9496574cba85de0096ba9745cd5677f178e5ec38fc7edd74b0a8ee6d22c7"
         }
       ]
     },
