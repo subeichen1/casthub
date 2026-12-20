@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-19T03:22:10.843Z",
+  "generatedAt": "2026-12-20T09:51:37.808Z",
   "mirrors": [],
   "apps": {
     "casthub": {
@@ -43,26 +43,26 @@
     },
     "hongguo": {
       "repo": "aston314/hongguo-tv-releases",
-      "tag_name": "v0.2.191",
-      "published_at": "2026-12-19T01:34:50Z",
+      "tag_name": "v0.2.192",
+      "published_at": "2026-12-20T08:35:07Z",
       "assets": [
         {
-          "name": "hongguo-tv-0.2.191.apk",
-          "browser_download_url": "https://github.com/aston314/hongguo-tv-releases/releases/download/v0.2.191/hongguo-tv-0.2.191.apk",
-          "size": 31358954,
-          "digest": "sha256:356003c7cdb8f8efd4d1b5a8ba412e3d6650d48216f28fb505dbe71009637e95"
+          "name": "hongguo-tv-0.2.192.apk",
+          "browser_download_url": "https://github.com/aston314/hongguo-tv-releases/releases/download/v0.2.192/hongguo-tv-0.2.192.apk",
+          "size": 31360113,
+          "digest": "sha256:729d388e806032ca466741c24c08706f7ce89183a38787d096ccd0dee2be1a70"
         },
         {
-          "name": "hongguo-tv-android5-0.2.191.apk",
-          "browser_download_url": "https://github.com/aston314/hongguo-tv-releases/releases/download/v0.2.191/hongguo-tv-android5-0.2.191.apk",
-          "size": 31364823,
-          "digest": "sha256:199e868623c7ea6f02f45feba7e5cbc3f74b8ffdcde695a40d7434879aa23df5"
+          "name": "hongguo-tv-android5-0.2.192.apk",
+          "browser_download_url": "https://github.com/aston314/hongguo-tv-releases/releases/download/v0.2.192/hongguo-tv-android5-0.2.192.apk",
+          "size": 31364236,
+          "digest": "sha256:8f2c0c6e0a9a0bb5b2fb56ee29dda43401f3c55a580dda90c00af74d1dbf3fa4"
         },
         {
-          "name": "hongguo-tv-mpv-0.2.191.apk",
-          "browser_download_url": "https://github.com/aston314/hongguo-tv-releases/releases/download/v0.2.191/hongguo-tv-mpv-0.2.191.apk",
-          "size": 49323726,
-          "digest": "sha256:fff77082997f69ede624429869bf8b4f4c9c45e22f32522be556a6dc229090ff"
+          "name": "hongguo-tv-mpv-0.2.192.apk",
+          "browser_download_url": "https://github.com/aston314/hongguo-tv-releases/releases/download/v0.2.192/hongguo-tv-mpv-0.2.192.apk",
+          "size": 49324891,
+          "digest": "sha256:f40659383a64b91432942db16649f529e9d053900e33c69f80b5e7aee9f6ef8d"
         }
       ]
     },
