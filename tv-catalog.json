@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-20T09:51:37.808Z",
+  "generatedAt": "2026-12-21T03:24:44.080Z",
   "mirrors": [],
   "apps": {
     "casthub": {
@@ -18,26 +18,26 @@
     },
     "aerial": {
       "repo": "pengchujin/aerial-tv",
-      "tag_name": "v2.33",
-      "published_at": "2026-12-18T08:10:16Z",
+      "tag_name": "v2.34",
+      "published_at": "2026-12-21T01:52:07Z",
       "assets": [
         {
           "name": "aerial-guard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.33/aerial-guard.apk",
-          "size": 3272836,
-          "digest": "sha256:ea36dfee2c192eb4bc4aa006a52ec1d1f1c9740cfa132a1fb29df1d068bc3ee6"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.34/aerial-guard.apk",
+          "size": 3274031,
+          "digest": "sha256:f585c750162d051bd84960fe6a92abb3e29e85c15477166c3d292e31b589a8f9"
         },
         {
           "name": "aerial-lite.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.33/aerial-lite.apk",
-          "size": 1020401,
-          "digest": "sha256:5c3b13dd679d2376117d673e189bc84cb6efae05f0ff00214707299a2ae59ac7"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.34/aerial-lite.apk",
+          "size": 1020446,
+          "digest": "sha256:4d44033dca8183b4368aae8e562c6825c723e269fa191ade26ed3fb3147c216a"
         },
         {
           "name": "aerial-standard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.33/aerial-standard.apk",
-          "size": 3273085,
-          "digest": "sha256:91e8ed8e9c68d0351b6f4fcad0a0f16b8471cc9896923138b5172858d40d8ad9"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.34/aerial-standard.apk",
+          "size": 3274250,
+          "digest": "sha256:1382866390b2cb68ffed6b1e663c925a57ee40364c00f1fec05a9aaf94797768"
         }
       ]
     },
