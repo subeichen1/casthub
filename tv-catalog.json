@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-22T21:11:55.581Z",
+  "generatedAt": "2026-12-23T15:24:19.430Z",
   "mirrors": [],
   "apps": {
     "casthub": {
@@ -18,26 +18,26 @@
     },
     "aerial": {
       "repo": "pengchujin/aerial-tv",
-      "tag_name": "v2.34",
-      "published_at": "2026-12-21T01:52:07Z",
+      "tag_name": "v2.35",
+      "published_at": "2026-12-23T05:28:18Z",
       "assets": [
         {
           "name": "aerial-guard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.34/aerial-guard.apk",
-          "size": 3274031,
-          "digest": "sha256:f585c750162d051bd84960fe6a92abb3e29e85c15477166c3d292e31b589a8f9"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.35/aerial-guard.apk",
+          "size": 3274584,
+          "digest": "sha256:26087cab40a11964838c222aa8ae85035d2a72ed61de3433cccd541cffbbad39"
         },
         {
           "name": "aerial-lite.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.34/aerial-lite.apk",
-          "size": 1020446,
-          "digest": "sha256:4d44033dca8183b4368aae8e562c6825c723e269fa191ade26ed3fb3147c216a"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.35/aerial-lite.apk",
+          "size": 1023032,
+          "digest": "sha256:52872a4d58758c43760ec17812b4aec68e0ddfdccb4aded58750beb83f1415b0"
         },
         {
           "name": "aerial-standard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.34/aerial-standard.apk",
-          "size": 3274250,
-          "digest": "sha256:1382866390b2cb68ffed6b1e663c925a57ee40364c00f1fec05a9aaf94797768"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.35/aerial-standard.apk",
+          "size": 3274828,
+          "digest": "sha256:4828a2fc07bc091f84da16052d6a517c38c9a37989fcceeccbb37f5c167a0750"
         }
       ]
     },
