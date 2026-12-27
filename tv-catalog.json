@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-26T17:11:57.252Z",
+  "generatedAt": "2026-12-27T10:52:15.410Z",
   "mirrors": [],
   "apps": {
     "casthub": {
@@ -18,26 +18,26 @@
     },
     "aerial": {
       "repo": "pengchujin/aerial-tv",
-      "tag_name": "v2.36",
-      "published_at": "2026-12-25T03:18:04Z",
+      "tag_name": "v2.37",
+      "published_at": "2026-12-27T04:42:14Z",
       "assets": [
         {
           "name": "aerial-guard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.36/aerial-guard.apk",
-          "size": 3277768,
-          "digest": "sha256:566882d2cb4ff2ce3018b217f6ff45da86b3d3aedcc2caf0271877bc76149f35"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.37/aerial-guard.apk",
+          "size": 3279038,
+          "digest": "sha256:e1397eb87e9f68a5150dc6201fbe1dad1f51d52aeb67d6d2f5c57770abdf996c"
         },
         {
           "name": "aerial-lite.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.36/aerial-lite.apk",
-          "size": 1024086,
-          "digest": "sha256:9549277a1796ae117158f891f232886a080f1f0049b82c2f8b100b95c658e5ea"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.37/aerial-lite.apk",
+          "size": 1024691,
+          "digest": "sha256:4fecad0748b8660e3d1d071dc1abc68e4c740fe1b262c7917e693711ed5a2c03"
         },
         {
           "name": "aerial-standard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.36/aerial-standard.apk",
-          "size": 3277982,
-          "digest": "sha256:922d96822c07c44b0d4e81823f9c6f8e74df2df2fd5c19c2bbf2d3f27faebe83"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.37/aerial-standard.apk",
+          "size": 3279137,
+          "digest": "sha256:57d640b5916687b1437901fb8aaec6b3f071fdc4ff482960118f4988f6d3b3a0"
         }
       ]
     },
