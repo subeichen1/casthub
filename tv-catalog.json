@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-27T10:52:15.410Z",
+  "generatedAt": "2026-12-28T04:05:39.689Z",
   "mirrors": [],
   "apps": {
     "casthub": {
@@ -18,26 +18,26 @@
     },
     "aerial": {
       "repo": "pengchujin/aerial-tv",
-      "tag_name": "v2.37",
-      "published_at": "2026-12-27T04:42:14Z",
+      "tag_name": "v2.38",
+      "published_at": "2026-12-28T02:10:58Z",
       "assets": [
         {
           "name": "aerial-guard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.37/aerial-guard.apk",
-          "size": 3279038,
-          "digest": "sha256:e1397eb87e9f68a5150dc6201fbe1dad1f51d52aeb67d6d2f5c57770abdf996c"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.38/aerial-guard.apk",
+          "size": 3279763,
+          "digest": "sha256:d4105e6e6c6f087e17cfe1e2ab87e2401e022ff668d76f9efb848777c8aed42a"
         },
         {
           "name": "aerial-lite.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.37/aerial-lite.apk",
-          "size": 1024691,
-          "digest": "sha256:4fecad0748b8660e3d1d071dc1abc68e4c740fe1b262c7917e693711ed5a2c03"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.38/aerial-lite.apk",
+          "size": 1025211,
+          "digest": "sha256:17361a73e7c77abe643f6735061085a8b82a9f43dd445221a836db89289afd20"
         },
         {
           "name": "aerial-standard.apk",
-          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.37/aerial-standard.apk",
-          "size": 3279137,
-          "digest": "sha256:57d640b5916687b1437901fb8aaec6b3f071fdc4ff482960118f4988f6d3b3a0"
+          "browser_download_url": "https://github.com/pengchujin/aerial-tv/releases/download/v2.38/aerial-standard.apk",
+          "size": 3279809,
+          "digest": "sha256:b0cfdc31f795e625f850735adee20c3645a12f2fc18042637f9a9a4bde5a0745"
         }
       ]
     },
